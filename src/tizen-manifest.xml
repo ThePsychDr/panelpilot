@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns="http://tizen.org/ns/packages" api-version="6.5" package="dev.thepsychdr.panelpilot" version="1.0.0">
+  <profile name="tv" />
+  <service-application appid="dev.thepsychdr.panelpilot"
+                       exec="PanelPilot.Tizen.dll"
+                       type="dotnet"
+                       multiple="false"
+                       taskmanage="false"
+                       nodisplay="true"
+                       on-boot="true"
+                       auto-restart="true"
+                       api-version="8">
+    <label>PanelPilot</label>
+    <icon>panelpilot.png</icon>
+    <background-category value="iot-communication" />
+  </service-application>
+  <privileges>
+    <privilege>http://tizen.org/privilege/internet</privilege>
+  </privileges>
+</manifest>

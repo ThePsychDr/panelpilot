@@ -1,0 +1,35 @@
+<Project Sdk="Tizen.NET.Sdk/1.1.9">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>tizen80</TargetFramework>
+    <AssemblyName>PanelPilot.Tizen</AssemblyName>
+    <RootNamespace>PanelPilot.Tizen</RootNamespace>
+    <LangVersion>9.0</LangVersion>
+    <Deterministic>true</Deterministic>
+    <!-- one manifest for the whole repo, next to Config.cs -->
+    <TizenManifestFile>..\tizen-manifest.xml</TizenManifestFile>
+  </PropertyGroup>
+
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugType>portable</DebugType>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>None</DebugType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Core\PanelPilot.Core.csproj" />
+  </ItemGroup>
+
+  <!-- web UI + icon are packaged from src/res/web and src/shared/res -->
+  <ItemGroup>
+    <TizenTpkUserIncludeFiles Include="..\res\web\*">
+      <TizenTpkSubDir>res\web\</TizenTpkSubDir>
+    </TizenTpkUserIncludeFiles>
+    <TizenTpkUserIncludeFiles Include="..\shared\res\panelpilot.png">
+      <TizenTpkSubDir>shared\res\</TizenTpkSubDir>
+    </TizenTpkUserIncludeFiles>
+  </ItemGroup>
+
+</Project>

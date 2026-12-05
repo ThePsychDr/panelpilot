@@ -1,0 +1,27 @@
+# build output
+bin/
+obj/
+tests/.build/
+__pycache__/
+.pytest_cache/
+*.pyc
+# signing material and packages never belong in the repo
+*.p12
+*.tpk
+*.pfx
+author-signature.xml
+signature1.xml
+*.keystore
+profiles.xml
+tizen-studio-data/
+# OS / editor
+.DS_Store
+Thumbs.db
+.vs/
+.idea/
+.vscode/
+
+android/build/
+android/.gradle/
+android/.idea/
+android/local.properties
