@@ -1,101 +1,111 @@
 # PanelPilot
 
-Panel hours, Pixel Refresh history, Game Bar toggles, Smart Hub tidy, OLED screensaver care, and a local phone remote for Samsung Tizen TVs. It runs on the TV as a small background service on port `47812`, with a built-in web UI (<12 KB) and native Android and iOS apps. No PC, no Pi, no Docker, no account, no cloud, no root.
+A small background service that runs on Samsung Tizen TVs (port `47812`) to read OLED panel hours and Pixel Refresh history without opening the Service Menu, toggle Game Bar picture settings over your LAN, pause the OLED screensaver while working on desktop, and clean up Smart Hub stubs. It serves a self-hosted `<12 KB` (~7 KB gzipped) web UI straight off the TV, so you do not need a PC running ColorControl, a Pi, a Samsung account, or root.
+
+## How it works
+
+On Tizen 6.5 (tested on an S95B), an unrooted Public `.tpk` holding only the `internet` privilege can still talk to `org.tizen.tv.avoc.AvOutputControl` over `kdbus` via `libgio-2.0`. PanelPilot wraps those calls alongside `libvconf` (Smart Hub / Developer Mode IP) and `/sys` + `/proc` (SoC temperature and uptime) behind a local-only HTTP server on port `47812`.
+
+Technical write-up on the `avocd` / `kdbus` side: [thepsychdr.com/s95b-kdbus/](https://thepsychdr.com/s95b-kdbus/) · Project page: [thepsychdr.com/panelpilot/](https://thepsychdr.com/panelpilot/)
 
 <p align="center">
-  <img src="docs/screenshots/layouts.png" alt="Four PanelPilot layouts side by side: Room view, hardware OLED deck, hero panel hours, and the Layouts & Colors tuner" width="860" />
+  <img src="docs/screenshots/health.png" alt="PanelPilot panel hours, Pixel Refresh counts, and SoC temperature" width="275">
+  <img src="docs/screenshots/gamebar.png" alt="PanelPilot Game Mode, HDR10+ Gaming, HGiG, and Peak Brightness toggles" width="275">
+  <img src="docs/screenshots/care.png" alt="PanelPilot OLED screensaver pause timer and Developer Mode IP switcher" width="275">
 </p>
-
-<p align="center">
-  <img src="docs/screenshots/health.png" alt="PanelPilot panel hours, Pixel Refresh history, and SoC telemetry card" width="275" />
-  <img src="docs/screenshots/gamebar.png" alt="PanelPilot one-tap Game Mode, HDR10+ Gaming, HGiG, and Peak Brightness controls" width="275" />
-  <img src="docs/screenshots/care.png" alt="PanelPilot OLED screensaver work-mode timer and Developer Mode IP switcher" width="275" />
-</p>
-
-**Project page:** [thepsychdr.com/panelpilot](https://thepsychdr.com/panelpilot/) · [S95B kdbus write-up](https://thepsychdr.com/s95b-kdbus/)
 
 ## What it does
 
-- **Panel health.** Panel hours (`ticks / 6` on S95B), short/long Pixel Refresh history, compensation pass/fail, PMIC/MICOM error counters, and SoC temperature without opening the Service Menu.
-- **Game Bar & picture toggles.** Game Mode, HDR10+ Gaming (Off/Basic/Adv), HGiG, HDMI Black Level, Peak Brightness, Picture Mode, and HDMI 1–4 switching. Every write reads back from the TV to confirm what applied (~40 ms on S95B).
-- **Native Android (`android/`) and iOS (`ios/`) apps.** Pure `#000000` OLED black, direct `:8002` D-Pad + SolarCell `DEV MODE 12345` helper, 8 switchable layouts, live per-device color tuner, tap-to-jump volume slider, customizable iOS Dynamic Island telemetry slots, and an offline Demo Mode.
-- **Modular Quick Setup.** Keep the Room tab strictly **TV Only**, or toggle on optional Soundbar, Streaming Box, and hub climate cards if you use them.
-- **OLED screensaver work mode.** Pause the screensaver for 2 or 20 minutes while working. A 10-second watchdog puts the default back on timeout, standby, or app stop.
-- **Smart Hub tidy + Dev Mode IP.** Hide home recommendations and prune TV Plus / uninstalled web stubs after saving a JSON backup (one-tap restore). Switch Developer Mode IP with one-tap restore.
-- **Compatibility probe.** `GET /probe` is a read-only report of what your TV exposes. It strips IP addresses, MAC addresses, and serials automatically.
+- **Panel health without the Service Menu:** Reads panel hours (`ticks / 6` on S95B), short and long Pixel Refresh counts, compensation pass/fail, PMIC/MICOM error counters, screensaver runs, and SoC temperature.
+- **Game Bar & picture toggles:** Toggles Game Mode, HDR10+ Gaming (`Off / Basic / Adv`), HGiG, HDMI Black Level, Peak Brightness, and Picture Mode over `:47812`. Every write reads back from the TV to confirm what actually applied.
+- **OLED screensaver pause:** Temporarily pauses the screensaver for 2 or 20 minutes (1–60 min supported) while using the TV as a desktop monitor. A 10-second watchdog restores the default on timeout, standby, app exit, or next boot after an interruption.
+- **Smart Hub cleanup:** Hides the home recommendation row and prunes TV Plus or uninstalled web stubs while leaving HDMI inputs alone. Saves a JSON backup first so you can restore it later.
+- **Developer Mode IP switcher:** Changes the private LAN or loopback host IP the TV accepts sideloads from, with read-back confirmation (plus a restore-previous button in the web UI).
+- **Web UI + optional Android (`android/`) and iOS (`ios/`) apps:** Most people only need the `<12 KB` web page served off the TV (works with iPhone Add to Home Screen, nothing to install on your phone). If you want a native client, the repo also includes Kotlin/Compose and SwiftUI apps with a direct `:8002` D-Pad, `HDMI 1–4` switching, a `DEV MODE 12345` helper for SolarCell remotes, a customizable in-app status strip, and an offline Demo Mode. Both apps run TV-only without any extra hub or server.
+- **Read-only compatibility probe:** `GET /probe` reports what your TV exposes and strips IP addresses, MAC addresses, and serial-looking strings before returning JSON.
 
-## What it will never do
+## Safety limits
 
-PanelPilot cannot touch calibration, white balance, NVRAM, panel timing, reset, or factory calls. Those return **HTTP 403** behind a closed 29-method allowlist and there is no setting to unlock them. Single Tizen privilege (`internet`), zero external processes, zero root. Full list in [SAFETY.md](SAFETY.md).
+Samsung's `avocd` daemon puts calibration, white balance, and NVRAM writes on the same bus as ordinary picture settings. PanelPilot hardcodes a closed 29-method allowlist covering only standard user-menu settings and rejects everything else (calibration, white balance, NVRAM, ANAPEAK, panel timing, reset, service, factory calls) with **HTTP 403**. There is no flag or setting to unlock them.
 
-## Tested on
+The TV service requests only one Tizen privilege (`internet`), spawns no external processes, and has no root, firmware update, or reboot path. Requests are limited to RFC 1918 LAN IPv4 subnets and loopback, require an IPv4-literal `Host` header and matching `Origin` (blocking DNS rebinding and CSRF, with no CORS headers), require a 128-bit paired token on writes, and cap writes at 20/min. Full details are in [SAFETY.md](SAFETY.md).
 
-Samsung S95B (Tizen 6.5).
+## Tested hardware & Tizen 7–9 `/probe`
 
-S90C, S95C, S90D, S95D, and S95F owners: open `http://<your-tv-ip>:47812/probe` and open an issue with the JSON. It reads and changes nothing.
+Verified on **Samsung S95B (Tizen 6.5)**. The `.tpk` targets the Tizen 6.5 API so it can install forward onto newer models, but exact setter names and panel-hour scaling on Tizen 7–9 still need real-hardware checks.
+
+If you install the `.tpk` on an **S90C, S95C, S90D, S95D, or S95F**, open `http://<your-tv-ip>:47812/probe` in a browser on your LAN and open an issue with the JSON output. `/probe` is read-only and changes nothing on the TV.
 
 ## Install
 
-You sign the TV package with your own Samsung developer certificate. Nothing about the author's certificate is needed or shipped.
+You build and sign the `.tpk` with your own Samsung developer certificate in Tizen Studio; mine is not needed or shipped.
 
-1. **TV Developer Mode:** Open **Apps → Settings gear (App Settings)**, enter `12345`, switch Developer Mode on, enter your PC's LAN IP (not the TV's own IP), click OK, and cold-reboot the TV (hold Power on the physical remote ~5s until the Samsung logo, or unplug/replug).
-   - *SolarCell / no-numpad remote:* the on-screen `123` picker often won't trigger Developer Mode. Plug in any USB keyboard and type `12345` inside **Apps → Settings gear (App Settings)**, or use the Android/iOS Setup dialog → **DEV MODE 12345** (pairs `:8002` once with a 30s Allow wait, saves the token, and sends `1-2-3-4-5`). Keep TV *Settings → General & Privacy → External Device Manager → Device Connection Manager → Access Notification* on **First Time Only**.
-2. **Certificate & connect:** Install Tizen Studio with the TV extensions, create a Samsung certificate profile in Certificate Manager (including your TV's DUID), then run `sdb connect <tv-ip>` and `sdb devices`.
-3. **Build, re-sign & install:**
-   ```zsh
+1. **Enable TV Developer Mode:** Open **Apps → Settings gear (App Settings)**, enter `12345`, toggle Developer Mode on, enter your PC's LAN IP (not the TV's IP), click OK, and cold-reboot the TV (hold Power on the physical remote ~5 seconds until the Samsung logo, or unplug/replug).
+   - *SolarCell / no-numpad remote:* Samsung's virtual on-screen `123` picker often fails to open Developer Mode. Plug in any USB keyboard and type `12345` in **Apps → App Settings**, or use the Android/iOS app's **DEV MODE 12345** helper (pairs `:8002` once with a 30s Allow wait, saves the token, and sends `1-2-3-4-5`). Keep *Settings → General & Privacy → External Device Manager → Device Connection Manager → Access Notification* on **First Time Only** so Allow does not repeat.
+2. **Create a Samsung certificate profile** in Tizen Studio Certificate Manager for your TV's DUID, then connect with `sdb connect <tv-ip>`.
+3. **Build, re-sign, and install:**
+   ```bash
    dotnet build src/Tizen/PanelPilot.Tizen.csproj -c Release
    tizen package -t tpk -s <your-profile> -- src/Tizen/bin/Release/tizen80/dev.thepsychdr.panelpilot-1.0.0.tpk
-   tizen install -n dev.thepsychdr.panelpilot-1.0.0.tpk -t <tv-serial>
+   tizen install -n dev.thepsychdr.panelpilot-1.0.0.tpk -t <tv-serial> -- src/Tizen/bin/Release/tizen80
    ```
-4. **Pair:** Open `http://<tv-ip>:47812/` on your phone (or enter your TV's LAN IP in the Android/iOS app) and tap **Pair this phone** within 10 minutes. Give the TV a fixed IP via DHCP reservation in your router.
+4. **Pair your phone:** Open `http://<tv-ip>:47812/` in a browser (or connect from the Android/iOS app) within 10 minutes of launch and tap **Pair this phone**.
+
+## Pairing
+
+For 10 minutes after the service starts, the first device to tap **Pair this phone** receives a 128-bit token and locks pairing. Reading status, panel hours, and `/probe` works without pairing; every write requires `X-Bridge-Token`. To add a second phone, tap **Add another device** on the paired phone (the token passes in the URL fragment `#t=`, never a query string). If you lose all paired devices, uninstall and reinstall the `.tpk`.
 
 ## Undo
 
-- Smart Hub: tap **Restore** using the saved JSON backup.
-- Developer IP: tap **Restore previous**.
-- Screensaver: tap **Normal** (or let the watchdog restore it).
-- Everything: `tizen uninstall -p dev.thepsychdr.panelpilot`.
+- **Smart Hub:** Restore from the JSON backup you saved before cleaning.
+- **Developer Mode IP:** Restore the previous IP in the web UI (or enter your old IP / `127.0.0.1`).
+- **Screensaver:** Switch back to normal in the UI, or let the 10-second watchdog restore it automatically.
+- **Uninstall completely:** `tizen uninstall -p dev.thepsychdr.panelpilot`
+
+## Limits
+
+- The TV-hosted web UI runs over plain `http://` on your LAN, so use it on a network you trust. iPhone Add to Home Screen works; Android browsers may create a normal shortcut instead of a standalone web app.
+- Panel hours currently assume `ticks / 6`, calibrated on an S95B. Other Samsung panels may use a different divisor; `/probe` includes the raw tick count so it can be checked.
+- Only verified on Tizen 6.5 (S95B) so far. Newer Tizen versions may restrict `avocd` or specific `vconf` keys.
 
 ## Build and test
 
-### Tizen service & security suite
-```zsh
-python tools/build_web.py          # bundles web/ into src/res/web/ (gzipped, under 12 KB)
-python -m pytest tests -v          # 69 live adversarial TCP tests against an in-memory TV
-bash tools/leakcheck.sh            # checks repo & history for handles, addresses, keys
+```bash
+python3 tools/build_web.py            # embeds web/ into src/Tizen/EmbeddedWeb.cs (<12 KB gzipped)
+python3 tests/test_security.py        # HTTP/LAN security and allowlist suite against a mock TV backend
 ```
 
 ### Android app (`android/`)
-Kotlin + Jetpack Compose (`dev.thepsychdr.panelpilot`, `minSdk 34`, `targetSdk 37`):
-```zsh
+
+Kotlin + Jetpack Compose (Android SDK 34–37):
+
+```bash
 cd android
-./gradlew testDebugUnitTest
-./gradlew assembleRelease
+./gradlew testDebugUnitTest assembleDebug
+# Debug APK: android/app/build/outputs/apk/debug/app-debug.apk
+# (assembleRelease builds an unsigned APK; sign it with your own keystore if you want a release build.)
 ```
 
 ### iOS app (`ios/`)
-Single-target SwiftUI app (`dev.thepsychdr.panelpilot`, iOS 18+, zero third-party dependencies):
-```zsh
+
+SwiftUI (iOS 18+, XcodeGen, no third-party dependencies). You can sideload with a free Apple ID in Xcode (7-day re-sign) or skip Xcode and use the TV's built-in web UI via Safari's Add to Home Screen:
+
+```bash
 cd ios
 xcodegen generate
-xcodebuild -project PanelPilot.xcodeproj -scheme PanelPilot -configuration Debug \
-  -destination "id=<your-iphone-udid>" DEVELOPMENT_TEAM=<YOUR_TEAM_ID> -allowProvisioningUpdates build
+open PanelPilot.xcodeproj
+# Select your Apple Development team in Signing & Capabilities, then build & run on your iPhone.
 ```
 
 ## Layout
 
-```
-src/Config.cs            app ID, version, limits
-src/tizen-manifest.xml   Tizen package manifest (single internet privilege)
-src/Core/                portable HTTP server, validators, 29-method allowlist, /probe
-src/Tizen/               TV backend (GDBus/kdbus, vconf, sysfs) and service entry point
-web/                     <12 KB gzipped phone web dashboard
-android/                 native Kotlin + Jetpack Compose app
-ios/                     native SwiftUI app (project.yml via XcodeGen)
-tests/                   test host + 69 adversarial TCP security tests
-tools/                   web bundler and leakcheck script
-```
+- `src/Tizen/` — Tizen 6.5 `.NET` background service (`avocd` over `kdbus`, `libvconf`, `/sys` + `/proc`, LAN HTTP server, 29-method allowlist)
+- `web/` — Single-bundle web UI (`<12 KB` gzipped, served from the TV)
+- `android/` — Optional Android app (Kotlin / Jetpack Compose)
+- `ios/` — Optional iOS app (SwiftUI)
+- `tests/` — LAN security, pairing, rate-limit, and allowlist tests
+- `SAFETY.md` — Full allowlist, blocked methods, and network boundaries
 
 ## Support
 
-Free and open source. If it was useful, optional tips go to https://ko-fi.com/thepsychdr. If you want a Quick Setup module for another soundbar, AVR, or streaming box, open a GitHub issue.
+Free and source-available. If it saved you a trip into the Service Menu, optional tips go to https://ko-fi.com/thepsychdr.
