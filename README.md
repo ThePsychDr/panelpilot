@@ -1,27 +1,28 @@
 # PanelPilot
 
-A small background service that runs on Samsung Tizen TVs (port `47812`) to read OLED panel hours and Pixel Refresh history without opening the Service Menu, toggle Game Bar picture settings over your LAN, pause the OLED screensaver while working on desktop, and clean up Smart Hub stubs. It serves a self-hosted `<12 KB` (~7 KB gzipped) web UI straight off the TV, so you do not need a PC running ColorControl, a Pi, a Samsung account, or root.
+A fast local phone remote, HDR/Game Bar controller, and OLED health tool for Samsung Tizen TVs — with modular Soundbar and Streaming Box cards built in so you can run your whole living-room setup from one screen instead of fighting Samsung's laggy menus or SmartThings. The TV side runs directly on Tizen (port `47812`) with a `<12 KB` web UI plus native Android and iOS apps: no PC server, no Samsung account, and no root needed for TV control (and optional Soundbar + Streaming Box cards connect if you run a local LAN hub).
 
-## How it works
+<p align="center">
+  <img src="docs/screenshots/room.png" alt="PanelPilot Room view showing Box to TV to Soundbar signal chain, HDR and Modes, Movie mode, Soundbar volume and inputs, and Streaming Box transport" width="205">
+  <img src="docs/screenshots/remote.png" alt="PanelPilot Samsung TV remote with Power, Volume, D-Pad, Menus, and Dev Mode 12345 helper" width="205">
+  <img src="docs/screenshots/gamebar.png" alt="PanelPilot Game Mode, HDR10+ Gaming, HGiG, and Peak Brightness toggles" width="205">
+  <img src="docs/screenshots/health.png" alt="PanelPilot panel hours, Pixel Refresh counts, and SoC temperature" width="205">
+</p>
 
-On Tizen 6.5 (tested on an S95B), an unrooted Public `.tpk` holding only the `internet` privilege can still talk to `org.tizen.tv.avoc.AvOutputControl` over `kdbus` via `libgio-2.0`. PanelPilot wraps those calls alongside `libvconf` (Smart Hub / Developer Mode IP) and `/sys` + `/proc` (SoC temperature and uptime) behind a local-only HTTP server on port `47812`.
+## Why it feels fast (how it talks to the TV)
+
+Instead of routing through SmartThings cloud servers or crawling through Tizen's on-screen OSD, PanelPilot talks straight to Samsung's local `org.tizen.tv.avoc.AvOutputControl` daemon over Tizen 6.5 `kdbus` via `libgio-2.0` from an unrooted Public `.tpk` holding only the `internet` privilege — paired with `libvconf` (Smart Hub / Developer Mode IP), `/sys` + `/proc` (SoC temperature), and Samsung's local `:8002` WebSocket for instant remote keys.
 
 Technical write-up on the `avocd` / `kdbus` side: [thepsychdr.com/s95b-kdbus/](https://thepsychdr.com/s95b-kdbus/) · Project page: [thepsychdr.com/panelpilot/](https://thepsychdr.com/panelpilot/)
 
-<p align="center">
-  <img src="docs/screenshots/health.png" alt="PanelPilot panel hours, Pixel Refresh counts, and SoC temperature" width="275">
-  <img src="docs/screenshots/gamebar.png" alt="PanelPilot Game Mode, HDR10+ Gaming, HGiG, and Peak Brightness toggles" width="275">
-  <img src="docs/screenshots/care.png" alt="PanelPilot OLED screensaver pause timer and Developer Mode IP switcher" width="275">
-</p>
+## What you get
 
-## What it does
-
-- **Panel health without the Service Menu:** Reads panel hours (`ticks / 6` on S95B), short and long Pixel Refresh counts, compensation pass/fail, PMIC/MICOM error counters, screensaver runs, and SoC temperature.
-- **Game Bar & picture toggles:** Toggles Game Mode, HDR10+ Gaming (`Off / Basic / Adv`), HGiG, HDMI Black Level, Peak Brightness, and Picture Mode over `:47812`. Every write reads back from the TV to confirm what actually applied.
-- **OLED screensaver pause:** Temporarily pauses the screensaver for 2 or 20 minutes (1–60 min supported) while using the TV as a desktop monitor. A 10-second watchdog restores the default on timeout, standby, app exit, or next boot after an interruption.
-- **Smart Hub cleanup:** Hides the home recommendation row and prunes TV Plus or uninstalled web stubs while leaving HDMI inputs alone. Saves a JSON backup first so you can restore it later.
-- **Developer Mode IP switcher:** Changes the private LAN or loopback host IP the TV accepts sideloads from, with read-back confirmation (plus a restore-previous button in the web UI).
-- **Web UI + optional Android (`android/`) and iOS (`ios/`) apps:** Most people only need the `<12 KB` web page served off the TV (works with iPhone Add to Home Screen, nothing to install on your phone). If you want a native client, the repo also includes Kotlin/Compose and SwiftUI apps with a direct `:8002` D-Pad, `HDMI 1–4` switching, a `DEV MODE 12345` helper for SolarCell remotes, a customizable in-app status strip, and an offline Demo Mode. Both apps run TV-only without any extra hub or server.
+- **Full TV remote + whole-room chain (`android/`, `ios/`):** Direct Samsung `:8002` Power, Volume, Mute, playback controls, D-Pad, `Back / Home / Exit / Source`, `HDMI 1–4` switching, and a `DEV MODE 12345` helper for SolarCell remotes without a numpad. Works strictly **TV Only** out of the box with no extra server, or toggle on the optional **Soundbar** (volume slider, inputs, mute/power) and **Streaming Box** (playback, nav, HDR mode) cards with a local LAN AV hub (`GET /state` + `POST /act`) so your whole `Box → TV → Bar` chain sits on one screen. Includes an offline Demo Mode.
+- **Instant HDR & Game Bar toggles (`:47812`):** Flip Game Mode, HDR10+ Gaming (`Off / Basic / Adv`), HGiG, HDMI Black Level, Peak Brightness, and Picture Mode over LAN. Every write reads back from the TV to confirm what actually applied.
+- **OLED panel health without the Service Menu:** Panel hours (`ticks / 6` on S95B), short and long Pixel Refresh counts, compensation pass/fail, PMIC/MICOM error counters, screensaver runs, and SoC temperature.
+- **OLED screensaver pause for desktop use:** Pause the screensaver for 2 or 20 minutes (1–60 min supported) while using the TV as a monitor. A 10-second watchdog restores the default on timeout, standby, app exit, or next boot after an interruption.
+- **Smart Hub cleanup & Dev Mode IP:** Hide the home recommendation row and prune TV Plus or uninstalled web stubs while leaving HDMI inputs alone (saves a JSON backup first so you can restore it later), plus a Developer Mode IP switcher with read-back (and a restore-previous button in the web UI).
+- **Zero-install TV web UI (`<12 KB`):** Don't want to compile a phone app? Open `http://<tv-ip>:47812/` in any browser on your LAN (works with iPhone Add to Home Screen) for all HDR/Game Bar toggles, panel health, screensaver pause, and Smart Hub cleanup.
 - **Read-only compatibility probe:** `GET /probe` reports what your TV exposes and strips IP addresses, MAC addresses, and serial-looking strings before returning JSON.
 
 ## Safety limits
@@ -32,7 +33,7 @@ The TV service requests only one Tizen privilege (`internet`), spawns no externa
 
 ## Tested hardware & Tizen 7–9 `/probe`
 
-Verified on **Samsung S95B (Tizen 6.5)**. The `.tpk` targets the Tizen 6.5 API so it can install forward onto newer models, but exact setter names and panel-hour scaling on Tizen 7–9 still need real-hardware checks.
+Verified on **Samsung S95B (Tizen 6.5)**. The `.tpk` targets the Tizen 6.5 API so it can install forward onto newer models, though exact setter names and panel-hour scaling on Tizen 7–9 still need real-hardware checks.
 
 If you install the `.tpk` on an **S90C, S95C, S90D, S95D, or S95F**, open `http://<your-tv-ip>:47812/probe` in a browser on your LAN and open an issue with the JSON output. `/probe` is read-only and changes nothing on the TV.
 
@@ -99,13 +100,13 @@ open PanelPilot.xcodeproj
 
 ## Layout
 
-- `src/Tizen/` — Tizen 6.5 `.NET` background service (`avocd` over `kdbus`, `libvconf`, `/sys` + `/proc`, LAN HTTP server, 29-method allowlist)
+- `src/Tizen/` — Tizen 6.5 `.NET` TV service (`avocd` over `kdbus`, `libvconf`, `/sys` + `/proc`, LAN HTTP server, 29-method allowlist)
 - `web/` — Single-bundle web UI (`<12 KB` gzipped, served from the TV)
-- `android/` — Optional Android app (Kotlin / Jetpack Compose)
-- `ios/` — Optional iOS app (SwiftUI)
+- `android/` — Native Android remote & OLED control app (Kotlin / Jetpack Compose)
+- `ios/` — Native iOS remote & OLED control app (SwiftUI)
 - `tests/` — LAN security, pairing, rate-limit, and allowlist tests
 - `SAFETY.md` — Full allowlist, blocked methods, and network boundaries
 
 ## Support
 
-Free and source-available. If it saved you a trip into the Service Menu, optional tips go to https://ko-fi.com/thepsychdr.
+Free and source-available. If it made your Samsung TV faster to live with or saved you a trip into the Service Menu, optional tips go to https://ko-fi.com/thepsychdr.
