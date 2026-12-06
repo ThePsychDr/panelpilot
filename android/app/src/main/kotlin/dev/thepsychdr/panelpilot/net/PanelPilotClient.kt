@@ -4,11 +4,14 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -37,6 +40,10 @@ data class HealthState(
   val ok: Boolean = false,
   val paired: Boolean = false,
   val pairingOpen: Boolean = false,
+  val writesAllowed: Boolean? = null,
+  val tokenRequired: Boolean? = null,
+  val app: String? = null,
+  val version: String? = null,
 )
 
 @Serializable
@@ -44,6 +51,7 @@ data class TelemetryState(
   val ok: Boolean = false,
   val panelHours: Double? = null,
   val longCompHoursSince: Double? = null,
+  val shortCompMinSince: Int? = null,
   val longComps: Int? = null,
   val shortComps: Int? = null,
   val shortCompPass: Boolean? = null,
@@ -52,6 +60,9 @@ data class TelemetryState(
   val micomErrors: Int? = null,
   val screensaverCount: Int? = null,
   val socTempC: Double? = null,
+  val cpuPct: Double? = null,
+  val ramUsedMiB: Int? = null,
+  val ramTotalMiB: Int? = null,
   val screensaverMode: String? = null,
   val screensaverWorkRemainingSec: Int? = null,
   val devIp: String? = null,
@@ -154,6 +165,55 @@ data class PruneResult(
   val removed: Int,
 )
 
+enum class QuickSetupPreset(val key: String, val label: String) {
+  TV_ONLY("tv_only", "TV Only"),
+  TV_SOUNDBAR("tv_soundbar", "TV + Bar"),
+  FULL_ROOM("full_room", "Full Room"),
+}
+
+data class SoundbarState(
+  val ok: Boolean = false,
+  val name: String = "Soundbar",
+  val on: Boolean = false,
+  val volume: Int = 20,
+  val maxVolume: Int = 50,
+  val muted: Boolean = false,
+  val input: String = "tv",
+  val soundField: String = "auto",
+  val inputs: List<String> = listOf("tv", "hdmi1", "hdmi2", "bt"),
+) {
+  fun inputLabel(): String = when (input.lowercase()) {
+    "tv", "earc", "extinput:tv" -> "eARC"
+    "hdmi1", "extinput:hdmi?port=1" -> "HDMI 1"
+    "hdmi2", "extinput:hdmi?port=2" -> "HDMI 2"
+    "hdmi3", "extinput:hdmi?port=3" -> "HDMI 3"
+    "bt", "bluetooth", "extinput:btaudio" -> "BT"
+    else -> input.uppercase()
+  }
+}
+
+data class StreamBoxState(
+  val ok: Boolean = false,
+  val name: String = "Streaming Box",
+  val awake: Boolean = false,
+  val topApp: String = "",
+  val mediaState: String = "",
+  val mediaTitle: String = "",
+  val hdrMode: String = "",
+  val boostMode: String = "off",
+  val pcmfxInstalled: Boolean = false,
+  val pcmfxEnabled: Boolean = false,
+)
+
+data class RoomHeatState(
+  val ok: Boolean = false,
+  val mode: String = "off",
+  val level: String = "cozy",
+  val summary: String = "Off",
+) {
+  val isOn: Boolean get() = mode.equals("on", ignoreCase = true)
+}
+
 data class ApiReply(
   val code: Int,
   val body: JsonObject = JsonObject(emptyMap()),
@@ -164,6 +224,21 @@ data class ApiReply(
 }
 
 object LanRules {
+  const val SAMSUNG_WS_CLIENT_NAME = "PanelPilot"
+  val DEV_MODE_KEYS = listOf("KEY_1", "KEY_2", "KEY_3", "KEY_4", "KEY_5")
+
+  fun hdmiSourceKey(source: String): String? = when (source.trim().lowercase()) {
+    "hdmi1" -> "KEY_HDMI1"
+    "hdmi2" -> "KEY_HDMI2"
+    "hdmi3" -> "KEY_HDMI3"
+    "hdmi4" -> "KEY_HDMI4"
+    else -> null
+  }
+
+  /** True when the TV bridge permits writes either via a saved token or an explicit tokenless local bridge. */
+  fun canWriteLive(token: String, health: HealthState): Boolean =
+    token.isNotBlank() || (health.tokenRequired == false && health.writesAllowed != false)
+
   private val privateIp = Regex(
     "^(10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3}|172\\.(1[6-9]|2\\d|3[01])\\.\\d{1,3}\\.\\d{1,3}|127\\.0\\.0\\.1)$"
   )
@@ -174,7 +249,120 @@ object LanRules {
     return trimmed.split('.').all { it.toIntOrNull() in 0..255 }
   }
 
+  /** Private LAN IPv4 for a TV on the network (rejects 127.0.0.1 loopback, which is only valid for Dev Mode Host IP). */
+  fun isPrivateTvLanIp(ip: String): Boolean {
+    val trimmed = ip.trim()
+    return trimmed != "127.0.0.1" && isPrivateLanIp(trimmed)
+  }
+
+  /** Accepts private LAN, CGNAT VPN, *.ts.net, or *.local http(s) hub URLs. */
+  fun isPrivateHubUrl(raw: String): Boolean {
+    val trimmed = raw.trim()
+    val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase() ?: return false
+    if (scheme != "http" && scheme != "https") return false
+    val host = uri.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return false
+    if (host.endsWith(".ts.net") || host.endsWith(".local")) return true
+    if (isPrivateTvLanIp(host)) return true
+    val parts = host.split('.').mapNotNull { it.toIntOrNull() }
+    return parts.size == 4 && parts[0] == 100 && parts[1] in 64..127
+  }
+
+  fun parseHubState(root: JsonObject): Triple<SoundbarState?, StreamBoxState?, RoomHeatState?> {
+    val barObj = root["bar"] as? JsonObject
+    val parsedBar = barObj?.let { b ->
+      val pwr = b["power"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+      val optsObj = b["options"] as? JsonObject
+      val inputsList = runCatching {
+        optsObj?.get("inputs")?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+      }.getOrDefault(emptyList())
+      SoundbarState(
+        ok = b["ok"]?.jsonPrimitive?.booleanOrNull == true,
+        name = b["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Soundbar",
+        on = pwr == "active" || pwr == "on",
+        volume = b["volume"]?.jsonPrimitive?.intOrNull ?: 0,
+        maxVolume = b["maxVolume"]?.jsonPrimitive?.intOrNull ?: 50,
+        muted = b["mute"]?.jsonPrimitive?.booleanOrNull == true,
+        input = b["input"]?.jsonPrimitive?.contentOrNull ?: "tv",
+        soundField = b["soundField"]?.jsonPrimitive?.contentOrNull ?: "auto",
+        inputs = inputsList.ifEmpty { listOf("tv", "hdmi1", "hdmi2", "bt") },
+      )
+    }
+    val cubeObj = root["cube"] as? JsonObject
+    val parsedBox = cubeObj?.let { c ->
+      val media = c["media"] as? JsonObject
+      val top = c["top"] as? JsonObject
+      val hdmi = c["hdmi"] as? JsonObject
+      val pcm = c["pcmfx"] as? JsonObject
+      val boost = c["boost"] as? JsonObject
+      val boostRunning = boost?.get("running")?.jsonPrimitive?.booleanOrNull == true
+      val boostRaw = boost?.get("mode")?.jsonPrimitive?.contentOrNull?.lowercase() ?: "off"
+      StreamBoxState(
+        ok = c["ok"]?.jsonPrimitive?.booleanOrNull == true,
+        name = c["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Streaming Box",
+        awake = c["awake"]?.jsonPrimitive?.booleanOrNull == true,
+        topApp = media?.get("label")?.jsonPrimitive?.contentOrNull
+          ?: top?.get("label")?.jsonPrimitive?.contentOrNull.orEmpty(),
+        mediaState = media?.get("state")?.jsonPrimitive?.contentOrNull.orEmpty(),
+        mediaTitle = media?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty(),
+        hdrMode = hdmi?.get("hdr")?.jsonPrimitive?.contentOrNull.orEmpty(),
+        boostMode = if (boostRunning) boostRaw else "off",
+        pcmfxInstalled = pcm?.get("installed")?.jsonPrimitive?.booleanOrNull == true,
+        pcmfxEnabled = pcm?.get("enabled")?.jsonPrimitive?.booleanOrNull == true,
+      )
+    }
+    val heatObj = root["heat"] as? JsonObject
+    val parsedHeat = heatObj?.let { h ->
+      val mode = h["mode"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "off"
+      val level = h["level"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "cozy"
+      val warming = h["warming"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+      RoomHeatState(
+        ok = (h["ok"]?.jsonPrimitive?.booleanOrNull == true) || (h["running"]?.jsonPrimitive?.booleanOrNull == true),
+        mode = mode,
+        level = level,
+        summary = warming.ifEmpty { if (mode == "on") "Heating ($level)" else "Off" },
+      )
+    }
+    return Triple(parsedBar, parsedBox, parsedHeat)
+  }
+
   fun baseUrl(ip: String, port: Int = 47812): String = "http://${ip.trim()}:$port"
+
+  fun buildSamsungWsUrl(
+    ip: String,
+    wsToken: String? = null,
+    clientName: String = SAMSUNG_WS_CLIENT_NAME,
+  ): String {
+    val nameB64 = Base64.getEncoder().encodeToString(clientName.toByteArray(Charsets.UTF_8))
+    val tok = wsToken?.trim().orEmpty()
+    val tokPart = if (tok.isNotEmpty()) "&token=$tok" else ""
+    return "wss://${ip.trim()}:8002/api/v2/channels/samsung.remote.control?name=$nameB64$tokPart"
+  }
+
+  /**
+   * Extracts Samsung's :8002 remote pairing token from ms.channel.connect payload.
+   * Checks data.token first, then falls back to data.clients[*].attributes.token (preferring matching client name).
+   */
+  fun extractSamsungWsToken(
+    dataObj: JsonObject?,
+    clientName: String = SAMSUNG_WS_CLIENT_NAME,
+  ): String? {
+    if (dataObj == null) return null
+    val direct = dataObj["token"]?.jsonPrimitive?.contentOrNull?.trim()
+    if (!direct.isNullOrEmpty()) return direct
+    val clients = runCatching { dataObj["clients"]?.jsonArray }.getOrNull() ?: return null
+    val expectedB64 = Base64.getEncoder().encodeToString(clientName.toByteArray(Charsets.UTF_8))
+    var fallback: String? = null
+    for (el in clients) {
+      val attrs = (el as? JsonObject)?.get("attributes") as? JsonObject ?: continue
+      val tok = attrs["token"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+      if (tok.isEmpty()) continue
+      val name = attrs["name"]?.jsonPrimitive?.contentOrNull?.trim()
+      if (name == expectedB64 || name == clientName) return tok
+      if (fallback == null) fallback = tok
+    }
+    return fallback
+  }
 
   /** Builds a standard 102-byte Wake-on-LAN magic packet (6x 0xFF + 16x MAC), or null if MAC is invalid. */
   fun buildWolPacket(mac: String): ByteArray? {
@@ -338,61 +526,220 @@ class PanelPilotClient {
     }.getOrDefault(false)
   }
 
-  /**
-   * Sends KEY_POWER over Samsung's LAN remote WebSocket (wss://<ip>:8002, local self-signed cert).
-   * Returns (ok, newTokenOrNull, errorOrNull).
-   */
-  fun sendSamsungKey(ip: String, key: String, wsToken: String? = null): Triple<Boolean, String?, String?> {
-    if (!LanRules.isPrivateLanIp(ip)) return Triple(false, null, "Private LAN IP required")
-    val nameB64 = Base64.getEncoder().encodeToString("PanelPilot".toByteArray(Charsets.UTF_8))
-    val tokPart = if (!wsToken.isNullOrBlank()) "&token=$wsToken" else ""
-    val url = "wss://${ip.trim()}:8002/api/v2/channels/samsung.remote.control?name=$nameB64$tokPart"
+  private val wsLock = Any()
+  private var wsHttpClient: OkHttpClient? = null
+  private var wsSocket: WebSocket? = null
+  private var wsIp: String? = null
+  private var wsTokenActive: String? = null
+  private var wsLastUsedMs: Long = 0L
+  private val wsIdleTimeoutMs: Long = 60_000L
+
+  private fun getWsClient(): OkHttpClient {
+    wsHttpClient?.let { return it }
     val trustAll = object : X509TrustManager {
       override fun checkClientTrusted(c: Array<X509Certificate>, a: String) {}
       override fun checkServerTrusted(c: Array<X509Certificate>, a: String) {}
       override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
     }
     val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf<TrustManager>(trustAll), SecureRandom()) }
-    val wsClient = OkHttpClient.Builder()
+    return OkHttpClient.Builder()
       .sslSocketFactory(ssl.socketFactory, trustAll)
-      .hostnameVerifier { host, _ -> host == ip.trim() }
-      .connectTimeout(2500, TimeUnit.MILLISECONDS)
-      .readTimeout(3500, TimeUnit.MILLISECONDS)
+      .hostnameVerifier { host, _ -> LanRules.isPrivateLanIp(host) }
+      .connectTimeout(4000, TimeUnit.MILLISECONDS)
+      .readTimeout(0, TimeUnit.MILLISECONDS)
+      .pingInterval(25, TimeUnit.SECONDS)
       .build()
+      .also { wsHttpClient = it }
+  }
+
+  private fun dropWsLocked() {
+    runCatching { wsSocket?.close(1000, "reset") }
+    wsSocket = null
+    wsIp = null
+    wsTokenActive = null
+    wsLastUsedMs = 0L
+  }
+
+  fun closeSamsungRemote() {
+    synchronized(wsLock) {
+      dropWsLocked()
+    }
+  }
+
+  private fun connectWsLocked(
+    ip: String,
+    wsToken: String?,
+    waitSec: Long,
+  ): Triple<WebSocket?, String?, String?> {
+    dropWsLocked()
+    val cleanIp = ip.trim()
+    val url = LanRules.buildSamsungWsUrl(cleanIp, wsToken)
     val latch = CountDownLatch(1)
-    var ok = false
+    var connectedWs: WebSocket? = null
     var newTok: String? = null
     var err: String? = null
     val req = Request.Builder().url(url).build()
-    val ws = wsClient.newWebSocket(req, object : WebSocketListener() {
+    val ws = getWsClient().newWebSocket(req, object : WebSocketListener() {
       override fun onMessage(webSocket: WebSocket, text: String) {
         val obj = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
         val ev = obj["event"]?.jsonPrimitive?.contentOrNull
-        if (ev == "ms.channel.connect") {
-          newTok = obj["data"]?.jsonObject?.get("token")?.jsonPrimitive?.contentOrNull
-          val cmd = """{"method":"ms.remote.control","params":{"Cmd":"Click","DataOfCmd":"$key","Option":"false","TypeOfRemote":"SendRemoteKey"}}"""
-          webSocket.send(cmd)
-          ok = true
-          webSocket.close(1000, "done")
-          latch.countDown()
-        } else if (ev == "ms.channel.unauthorized") {
-          err = "Accept PanelPilot prompt on TV"
-          webSocket.close(1000, "unauth")
-          latch.countDown()
+        when (ev) {
+          "ms.channel.connect" -> {
+            newTok = LanRules.extractSamsungWsToken(obj["data"]?.jsonObject)
+            connectedWs = webSocket
+            latch.countDown()
+          }
+          "ms.channel.unauthorized" -> {
+            err = "TV refused remote — tap Pair Remote & press Allow"
+            webSocket.close(1000, "unauth")
+            latch.countDown()
+          }
+          "ms.channel.timeOut" -> {
+            err = "Timed out waiting for Allow on TV"
+            webSocket.close(1000, "timeout")
+            latch.countDown()
+          }
+        }
+      }
+
+      override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+        synchronized(wsLock) {
+          if (wsSocket === webSocket) {
+            wsSocket = null
+            wsIp = null
+            wsTokenActive = null
+            wsLastUsedMs = 0L
+          }
         }
       }
 
       override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-        err = t.message ?: "TV remote unreachable"
-        latch.countDown()
+        synchronized(wsLock) {
+          if (wsSocket === webSocket) {
+            wsSocket = null
+            wsIp = null
+            wsTokenActive = null
+            wsLastUsedMs = 0L
+          }
+        }
+        if (connectedWs == null) {
+          err = t.message ?: "TV remote (:8002) unreachable"
+          latch.countDown()
+        }
       }
     })
-    if (!latch.await(4, TimeUnit.SECONDS)) {
+    if (!latch.await(waitSec, TimeUnit.SECONDS)) {
       ws.cancel()
-      err = err ?: "TV remote timeout"
+      err = err ?: if (wsToken.isNullOrBlank()) {
+        "Timed out waiting for Allow on TV"
+      } else {
+        "TV remote (:8002) timeout"
+      }
+      return Triple(null, null, err)
     }
-    wsClient.dispatcher.executorService.shutdown()
-    return Triple(ok, newTok, err)
+    val active = connectedWs ?: return Triple(null, null, err ?: "TV remote refused connection")
+    val resolvedTok = newTok ?: wsToken?.trim()?.takeIf { it.isNotEmpty() }
+    wsSocket = active
+    wsIp = cleanIp
+    wsTokenActive = resolvedTok
+    wsLastUsedMs = System.currentTimeMillis()
+    return Triple(active, newTok, null)
+  }
+
+  /**
+   * Pairs with Samsung's LAN remote WebSocket (wss://<ip>:8002), waiting up to 30s for the user to
+   * press Allow on the TV, then caches the authorized channel for 60s of quiet and returns the saved token.
+   */
+  fun pairSamsungRemote(ip: String, timeoutSec: Long = 30L): Triple<Boolean, String?, String?> {
+    if (!LanRules.isPrivateLanIp(ip)) return Triple(false, null, "Private LAN IP required")
+    synchronized(wsLock) {
+      val (ws, newTok, err) = connectWsLocked(ip, wsToken = null, waitSec = timeoutSec)
+      if (ws == null) return Triple(false, null, err ?: "TV remote pairing failed")
+      return Triple(true, newTok, null)
+    }
+  }
+
+  /**
+   * Sends one or more keys over Samsung's LAN remote WebSocket (wss://<ip>:8002).
+   * Reuses an authorized channel for 60s of quiet; on first-time unpaired connect waits up to 30s
+   * for the TV Allow prompt so the issued token is reliably captured and saved.
+   * Returns (ok, newTokenOrNull, errorOrNull).
+   */
+  fun sendSamsungKeys(
+    ip: String,
+    keys: List<String>,
+    wsToken: String? = null,
+    delayMs: Long = 350L,
+  ): Triple<Boolean, String?, String?> {
+    if (!LanRules.isPrivateLanIp(ip)) return Triple(false, null, "Private LAN IP required")
+    if (keys.isEmpty()) return Triple(false, null, "No keys to send")
+    val cleanIp = ip.trim()
+    val cleanTok = wsToken?.trim()?.takeIf { it.isNotEmpty() }
+    synchronized(wsLock) {
+      var capturedTok: String? = null
+      for (attempt in 1..2) {
+        val now = System.currentTimeMillis()
+        val warm = wsSocket != null &&
+          wsIp == cleanIp &&
+          (now - wsLastUsedMs) < wsIdleTimeoutMs &&
+          (cleanTok == null || wsTokenActive == cleanTok || wsTokenActive != null)
+        val activeWs = if (warm) {
+          wsSocket
+        } else {
+          val waitSec = if (cleanTok == null) 30L else 6L
+          val (ws, newTok, err) = connectWsLocked(cleanIp, cleanTok, waitSec)
+          if (!newTok.isNullOrBlank()) capturedTok = newTok
+          if (ws == null) return Triple(false, capturedTok, err ?: "TV remote (:8002) unreachable")
+          ws
+        }
+        var sentAll = true
+        for (idx in keys.indices) {
+          val cmd = """{"method":"ms.remote.control","params":{"Cmd":"Click","DataOfCmd":"${keys[idx]}","Option":"false","TypeOfRemote":"SendRemoteKey"}}"""
+          if (activeWs == null || !activeWs.send(cmd)) {
+            sentAll = false
+            break
+          }
+          wsLastUsedMs = System.currentTimeMillis()
+          if (idx < keys.lastIndex && delayMs > 0L) {
+            runCatching { Thread.sleep(delayMs) }
+          }
+        }
+        if (sentAll) return Triple(true, capturedTok, null)
+        dropWsLocked()
+        if (attempt == 2) return Triple(false, capturedTok, "Lost TV remote channel (:8002)")
+      }
+      return Triple(false, capturedTok, "TV remote (:8002) unreachable")
+    }
+  }
+
+  /**
+   * Sends a single key over Samsung's LAN remote WebSocket (wss://<ip>:8002).
+   * Returns (ok, newTokenOrNull, errorOrNull).
+   */
+  fun sendSamsungKey(ip: String, key: String, wsToken: String? = null): Triple<Boolean, String?, String?> =
+    sendSamsungKeys(ip, listOf(key), wsToken, delayMs = 0L)
+
+  fun hubGetState(baseUrl: String, token: String): ApiReply {
+    val clean = baseUrl.trim().trimEnd('/')
+    if (!LanRules.isPrivateHubUrl(clean)) return ApiReply(0, error = "Private LAN/Tailscale hub URL required")
+    val b = Request.Builder().url("$clean/state").get()
+    if (token.isNotBlank()) b.header("Authorization", "Bearer $token")
+    return exec(b.build())
+  }
+
+  fun hubAct(baseUrl: String, token: String, device: String, action: String, value: JsonElement = JsonNull): ApiReply {
+    val clean = baseUrl.trim().trimEnd('/')
+    if (!LanRules.isPrivateHubUrl(clean)) return ApiReply(0, error = "Private LAN/Tailscale hub URL required")
+    val payload = buildJsonObject {
+      put("device", device)
+      put("action", action)
+      put("value", value)
+    }
+    val b = Request.Builder()
+      .url("$clean/act")
+      .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+    if (token.isNotBlank()) b.header("Authorization", "Bearer $token")
+    return exec(b.build())
   }
 
   private fun exec(req: Request): ApiReply = try {

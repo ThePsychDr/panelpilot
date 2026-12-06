@@ -32,6 +32,7 @@ echo "== tracked/untracked text files =="
 while IFS= read -r line; do report "$line"; done < <(
   grep -rniIF "${grep_args[@]}" . \
     --exclude-dir=.git --exclude-dir=bin --exclude-dir=obj --exclude-dir=.build \
+    --exclude-dir=build --exclude-dir=.gradle \
     --exclude-dir=__pycache__ --exclude-dir=.pytest_cache \
     --exclude=leakcheck.sh 2>/dev/null
 )
@@ -40,7 +41,7 @@ echo "== forbidden file names =="
 find_args=()
 for g in "${FILE_GLOBS[@]}"; do find_args+=(-o -name "$g"); done
 while IFS= read -r f; do report "forbidden file: $f"; done < <(
-  find . \( -name .git -o -name bin -o -name obj -o -name .build \) -prune -o \
+  find . \( -name .git -o -name bin -o -name obj -o -name .build -o -name build -o -name .gradle \) -prune -o \
          -type f \( -false "${find_args[@]}" \) -print 2>/dev/null
 )
 

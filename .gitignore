@@ -22,6 +22,9 @@ Thumbs.db
 .vscode/
 
 android/build/
+android/app/build/
 android/.gradle/
 android/.idea/
 android/local.properties
+ios/build/
+ios/PanelPilot.xcodeproj/

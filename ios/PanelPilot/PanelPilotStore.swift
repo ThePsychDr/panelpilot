@@ -1,0 +1,883 @@
+import Foundation
+import Observation
+
+@Observable
+@MainActor
+final class PanelPilotStore {
+    private let defaults = UserDefaults.standard
+    private let client = PanelPilotClient()
+
+    var mode: ConnMode = .demo
+    var layout: PanelLayout = .avIphone
+    var paletteOverrides: PaletteOverrides = PaletteOverrides()
+    var islandLeft: IslandMetric = .hdrMode
+    var islandRight: IslandMetric = .socTemp
+    var tvIp: String = ""
+    var tvMac: String = ""
+    var tvModel: String = ""
+    var tvPowerState: String = ""
+    var token: String = ""
+    var wsToken: String = ""
+    var wsPairing: Bool = false
+    var demoPowerOn: Bool = true
+    var source: String = "hdmi4"
+    var health: HealthState = HealthState(ok: true, paired: true, pairingOpen: false)
+    var telemetry: TelemetryState = .demo
+    var status: AvocStatus = .demo
+    var lastLatencyMs: Int? = nil
+    var smartHubBackupJson: String? = nil
+    var smartHubTiles: Int = 18
+    var probeJson: String = ""
+    var toast: String? = nil
+    var busy: Bool = false
+
+    // Modular room devices (Soundbar/Box/Room Heat toggleable in Quick Setup; 1-tap TV Only hides all extras)
+    var enableSoundbar: Bool = true
+    var enableStreamBox: Bool = true
+    var enableRoomHeat: Bool = false
+    var hubUrl: String = ""
+    var hubToken: String = ""
+    var soundbar: SoundbarState = .demo
+    var streamBox: StreamBoxState = .demo
+    var roomHeat: RoomHeatState = .demo
+
+    private var toastTask: Task<Void, Never>?
+    private var loopsStarted = false
+
+    var activePreset: QuickSetupPreset {
+        switch (enableSoundbar, enableStreamBox) {
+        case (false, false): return .tvOnly
+        case (true, false): return .tvSoundbar
+        default: return .fullRoom
+        }
+    }
+
+    var canControlHub: Bool {
+        mode == .demo || LanRules.isPrivateHubUrl(hubUrl)
+    }
+
+    var canWrite: Bool {
+        mode == .demo || (mode == .live && LanRules.canWriteLive(token: token, health: health))
+    }
+
+    var isAwake: Bool {
+        mode == .live || (mode == .demo && demoPowerOn)
+    }
+
+    init() {
+        let ip = defaults.string(forKey: "tv_ip") ?? ""
+        let mac = defaults.string(forKey: "tv_mac") ?? ""
+        let tok = defaults.string(forKey: "token") ?? ""
+        let wsTok = defaults.string(forKey: "ws_token") ?? ""
+        let src = defaults.string(forKey: "source") ?? "hdmi4"
+        let hasDemoKey = defaults.object(forKey: "demo_mode") != nil
+        let demo = hasDemoKey ? defaults.bool(forKey: "demo_mode") : ip.isEmpty
+        let savedLayout = PanelLayout.fromKey(defaults.string(forKey: "layout"))
+        let enBar = defaults.object(forKey: "mod_soundbar") != nil ? defaults.bool(forKey: "mod_soundbar") : true
+        let enBox = defaults.object(forKey: "mod_streambox") != nil ? defaults.bool(forKey: "mod_streambox") : true
+        let enHeat = defaults.bool(forKey: "mod_roomheat")
+        let savedHubUrl = defaults.string(forKey: "hub_url") ?? ""
+        let savedHubTok = defaults.string(forKey: "hub_token") ?? ""
+
+        self.tvIp = ip
+        self.tvMac = mac
+        self.token = tok
+        self.wsToken = wsTok
+        self.source = src
+        self.layout = savedLayout
+        self.paletteOverrides = PaletteOverrides(
+            tvHex: defaults.string(forKey: "pal_tv") ?? "",
+            barHex: defaults.string(forKey: "pal_bar") ?? "",
+            boxHex: defaults.string(forKey: "pal_box") ?? "",
+            goldHex: defaults.string(forKey: "pal_gold") ?? "",
+            surfaceAlpha: defaults.double(forKey: "pal_surface")
+        )
+        self.islandLeft = IslandMetric(rawValue: defaults.string(forKey: "island_left") ?? "") ?? .hdrMode
+        self.islandRight = IslandMetric(rawValue: defaults.string(forKey: "island_right") ?? "") ?? .socTemp
+        self.enableSoundbar = enBar
+        self.enableStreamBox = enBox
+        self.enableRoomHeat = enHeat
+        self.hubUrl = savedHubUrl
+        self.hubToken = savedHubTok
+        self.mode = demo ? .demo : .standby
+        self.smartHubBackupJson = defaults.string(forKey: "smarthub_backup")
+        if !demo {
+            self.telemetry = TelemetryState()
+            self.status = AvocStatus()
+            self.soundbar = SoundbarState()
+            self.streamBox = StreamBoxState()
+            self.roomHeat = RoomHeatState()
+        }
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "--demo-layout"), idx + 1 < args.count {
+            self.layout = PanelLayout.fromKey(args[idx + 1])
+            self.paletteOverrides = PaletteOverrides()
+            self.mode = .demo
+            self.telemetry = .demo
+            self.status = .demo
+            self.soundbar = .demo
+            self.streamBox = .demo
+            self.roomHeat = .demo
+            self.enableSoundbar = true
+            self.enableStreamBox = true
+            self.enableRoomHeat = false
+        }
+        startLoops()
+        if !demo && (!ip.isEmpty || ((enBar || enBox || enHeat) && !savedHubUrl.isEmpty)) {
+            Task { await refresh() }
+        }
+    }
+
+    private func startLoops() {
+        guard !loopsStarted else { return }
+        loopsStarted = true
+
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self else { return }
+                if self.telemetry.screensaverMode == "work",
+                   let rem = self.telemetry.screensaverWorkRemainingSec, rem > 0 {
+                    let next = rem - 1
+                    self.telemetry.screensaverWorkRemainingSec = next
+                    if next == 0 { self.telemetry.screensaverMode = "default" }
+                }
+            }
+        }
+
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard let self else { return }
+                if self.mode == .live && !self.tvIp.isEmpty && !self.busy && !self.wsPairing {
+                    await self.refresh(silent: true)
+                }
+            }
+        }
+    }
+
+    func flash(_ msg: String) {
+        toast = msg
+        toastTask?.cancel()
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            guard let self, !Task.isCancelled, !self.wsPairing else { return }
+            self.toast = nil
+        }
+    }
+
+    func setLayout(_ next: PanelLayout) {
+        layout = next
+        defaults.set(next.rawValue, forKey: "layout")
+        flash("Layout: \(next.label)")
+    }
+
+    func cycleLayout() {
+        setLayout(layout.next)
+    }
+
+    func applyPalettePreset(_ preset: ColorPalettePreset) {
+        paletteOverrides = PaletteOverrides(
+            tvHex: preset.tvHex,
+            barHex: preset.barHex,
+            boxHex: preset.boxHex,
+            goldHex: preset.goldHex,
+            surfaceAlpha: preset.surfaceAlpha
+        )
+        persistPalette()
+        flash("Palette: \(preset.name)")
+    }
+
+    func updatePalette(_ mutate: (inout PaletteOverrides) -> Void) {
+        mutate(&paletteOverrides)
+        persistPalette()
+    }
+
+    func resetPalette() {
+        paletteOverrides = PaletteOverrides()
+        persistPalette()
+        flash("Colors reset to layout default")
+    }
+
+    func setIslandMetrics(left: IslandMetric, right: IslandMetric) {
+        islandLeft = left
+        islandRight = right
+        defaults.set(left.rawValue, forKey: "island_left")
+        defaults.set(right.rawValue, forKey: "island_right")
+        flash("Dynamic Island: \(left.label) · \(right.label)")
+    }
+
+    func islandValue(for metric: IslandMetric) -> String {
+        switch metric {
+        case .hdrMode:
+            return isAwake && status.ok ? "\(status.hdrLabel) · \(status.shortModeLabel)" : "Standby"
+        case .socTemp:
+            return telemetry.socTempC.map { "\(Int($0.rounded()))°C" } ?? "--°C"
+        case .panelHours:
+            return telemetry.panelHours.map { "\(Int($0.rounded()))h" } ?? "--h"
+        case .peakBright:
+            let pk = status.peakBrightness == 2 ? "High" : (status.peakBrightness == 1 ? "Med" : "Off")
+            return "Peak \(pk) · B\(status.brightness ?? 0)"
+        case .barVol:
+            return soundbar.on ? (soundbar.muted ? "Muted" : "Vol \(soundbar.volume)") : "Bar Off"
+        case .pixelRefresh:
+            return "PR \(telemetry.shortComps.map(String.init) ?? "-")/\(telemetry.longComps.map(String.init) ?? "-")"
+        }
+    }
+
+    private func persistPalette() {
+        defaults.set(paletteOverrides.tvHex, forKey: "pal_tv")
+        defaults.set(paletteOverrides.barHex, forKey: "pal_bar")
+        defaults.set(paletteOverrides.boxHex, forKey: "pal_box")
+        defaults.set(paletteOverrides.goldHex, forKey: "pal_gold")
+        defaults.set(paletteOverrides.surfaceAlpha, forKey: "pal_surface")
+    }
+
+    func applyQuickPreset(_ preset: QuickSetupPreset) {
+        switch preset {
+        case .tvOnly:
+            enableSoundbar = false
+            enableStreamBox = false
+            enableRoomHeat = false
+        case .tvSoundbar:
+            enableSoundbar = true
+            enableStreamBox = false
+        case .fullRoom:
+            enableSoundbar = true
+            enableStreamBox = true
+        }
+        defaults.set(enableSoundbar, forKey: "mod_soundbar")
+        defaults.set(enableStreamBox, forKey: "mod_streambox")
+        defaults.set(enableRoomHeat, forKey: "mod_roomheat")
+        flash("Quick Setup: \(preset.label)")
+        if (enableSoundbar || enableStreamBox || enableRoomHeat) && mode != .demo && LanRules.isPrivateHubUrl(hubUrl) {
+            Task { await refreshHub(silent: true) }
+        }
+    }
+
+    func setRoomHeatEnabled(_ on: Bool) {
+        enableRoomHeat = on
+        defaults.set(on, forKey: "mod_roomheat")
+        flash(on ? "Room Heat module enabled" : "Room Heat module hidden")
+        if on && mode != .demo && LanRules.isPrivateHubUrl(hubUrl) {
+            Task { await refreshHub(silent: true) }
+        }
+    }
+
+    func heatSet(action: String, level: String? = nil, label: String) {
+        sendHubAct(device: "heat", action: action, value: level, label: label) {
+            if action == "on" {
+                let lv = level ?? "cozy"
+                self.roomHeat.mode = "on"
+                self.roomHeat.level = lv
+                self.roomHeat.summary = lv == "freezing" ? "Max heat active" : "Cozy heat active"
+            } else {
+                self.roomHeat.mode = "off"
+                self.roomHeat.summary = action == "stop" ? "Stopped" : "Cooling down"
+            }
+        }
+    }
+
+    func setSoundbarEnabled(_ on: Bool) {
+        enableSoundbar = on
+        defaults.set(on, forKey: "mod_soundbar")
+        flash(on ? "Soundbar module enabled" : "Soundbar module hidden")
+        if on && mode != .demo && LanRules.isPrivateHubUrl(hubUrl) {
+            Task { await refreshHub(silent: true) }
+        }
+    }
+
+    func setStreamBoxEnabled(_ on: Bool) {
+        enableStreamBox = on
+        defaults.set(on, forKey: "mod_streambox")
+        flash(on ? "Streaming Box module enabled" : "Streaming Box module hidden")
+        if on && mode != .demo && LanRules.isPrivateHubUrl(hubUrl) {
+            Task { await refreshHub(silent: true) }
+        }
+    }
+
+    func saveHubConfig(urlRaw: String, tokenRaw: String) {
+        let cleanUrl = urlRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTok = tokenRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanUrl.isEmpty && !LanRules.isPrivateHubUrl(cleanUrl) {
+            flash("Hub URL must be private LAN / Tailscale (http/https)")
+            return
+        }
+        hubUrl = cleanUrl
+        hubToken = cleanTok
+        defaults.set(cleanUrl, forKey: "hub_url")
+        defaults.set(cleanTok, forKey: "hub_token")
+        if !cleanUrl.isEmpty {
+            Task { await refreshHub(silent: false) }
+        } else {
+            flash("AV Hub cleared")
+        }
+    }
+
+    func refreshHub(silent: Bool = true) async {
+        guard mode != .demo, (enableSoundbar || enableStreamBox || enableRoomHeat), LanRules.isPrivateHubUrl(hubUrl) else { return }
+        let r = await client.hubGetState(baseUrl: hubUrl, token: hubToken)
+        if r.ok {
+            let (b, c, h) = LanRules.parseHubState(r.data)
+            if let b { soundbar = b }
+            if let c { streamBox = c }
+            if let h { roomHeat = h }
+            if !silent { flash("AV Hub synced") }
+        } else if !silent {
+            flash(r.error ?? "AV Hub unreachable")
+        }
+    }
+
+    private func sendHubAct(device: String, action: String, value: Any? = nil, label: String, demoMutate: () -> Void) {
+        if mode == .demo {
+            demoMutate()
+            flash("\(label) (Demo)")
+            return
+        }
+        guard LanRules.isPrivateHubUrl(hubUrl) else {
+            flash("Add your AV Hub URL in Quick Setup")
+            return
+        }
+        Task {
+            let r = await client.hubAct(baseUrl: hubUrl, token: hubToken, device: device, action: action, value: value)
+            if r.ok {
+                if let root = (try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any],
+                   let stObj = root["state"],
+                   let stData = try? JSONSerialization.data(withJSONObject: stObj) {
+                    let (b, c, h) = LanRules.parseHubState(stData)
+                    if let b { soundbar = b }
+                    if let c { streamBox = c }
+                    if let h { roomHeat = h }
+                } else {
+                    await refreshHub(silent: true)
+                }
+                flash(label)
+            } else {
+                flash(r.error ?? "\(label) failed")
+            }
+        }
+    }
+
+    func barTogglePower() {
+        let nextOn = !soundbar.on
+        sendHubAct(device: "bar", action: "power", value: nextOn ? "on" : "off", label: nextOn ? "Soundbar On" : "Soundbar Standby") {
+            self.soundbar.on = nextOn
+        }
+    }
+
+    func barToggleMute() {
+        let nextMuted = !soundbar.muted
+        sendHubAct(device: "bar", action: "mute", value: nextMuted ? "on" : "off", label: nextMuted ? "Soundbar Muted" : "Soundbar Unmuted") {
+            self.soundbar.muted = nextMuted
+        }
+    }
+
+    func barStepVolume(_ delta: Int) {
+        let target = max(0, min(soundbar.maxVolume, soundbar.volume + delta))
+        barSetVolume(target)
+    }
+
+    func barSetVolume(_ target: Int) {
+        let clamped = max(0, min(soundbar.maxVolume, target))
+        sendHubAct(device: "bar", action: "volume", value: clamped, label: "Soundbar Vol \(clamped)") {
+            self.soundbar.volume = clamped
+            self.soundbar.muted = false
+        }
+    }
+
+    func movieMode() {
+        if mode == .demo {
+            demoPowerOn = true
+            if enableSoundbar { soundbar.on = true; soundbar.muted = false }
+            if enableStreamBox { streamBox.awake = true }
+            status.pictureMode = 65538
+            status.pictureModeName = "MOVIE"
+            flash("Movie Mode active (Demo)")
+            return
+        }
+        if !isAwake { powerOn() }
+        if canWrite {
+            setAvoc(label: "Movie Mode", optName: "Movie", method: "SetPictureMode", args: [65538, 0]) {
+                $0.pictureMode = 65538
+                $0.pictureModeName = "MOVIE"
+            }
+        }
+        if (enableSoundbar || enableStreamBox) && LanRules.isPrivateHubUrl(hubUrl) {
+            sendHubAct(device: "chain", action: "baseline", value: nil, label: "Movie Mode · Room Ready") {}
+        }
+    }
+
+    func barSelectInput(_ inp: String) {
+        sendHubAct(device: "bar", action: "input", value: inp, label: "Soundbar: \(inp.uppercased())") {
+            self.soundbar.input = inp
+        }
+    }
+
+    func barFixCutout() {
+        sendHubAct(device: "bar", action: "relock", value: nil, label: "Soundbar audio relocked") {
+            self.soundbar.on = true
+        }
+    }
+
+    func boxTogglePower() {
+        let nextAwake = !streamBox.awake
+        sendHubAct(device: "cube", action: "key", value: nextAwake ? "wakeup" : "sleep", label: nextAwake ? "Box Wake" : "Box Sleep") {
+            self.streamBox.awake = nextAwake
+        }
+    }
+
+    func boxKey(_ key: String, label: String) {
+        sendHubAct(device: "cube", action: "key", value: key, label: "Box: \(label)") {
+            self.streamBox.awake = true
+            if key == "play_pause" {
+                self.streamBox.mediaState = (self.streamBox.mediaState.lowercased() == "playing") ? "Paused" : "Playing"
+            }
+        }
+    }
+
+    func boxSetPcmfx(_ on: Bool) {
+        sendHubAct(device: "cube", action: "pcmfx", value: on ? "on" : "off", label: on ? "PCM FX On" : "PCM FX Off") {
+            self.streamBox.pcmfxEnabled = on
+        }
+    }
+
+    func boxSetBoost(_ mode: String) {
+        let lbl = mode == "off" ? "Box HDR Off" : (mode == "hlg" ? "Box HDR: HLG" : "Box HDR: PQ")
+        sendHubAct(device: "cube", action: "boost", value: mode, label: lbl) {
+            self.streamBox.boostMode = mode
+        }
+    }
+
+    func setDemoMode(_ enabled: Bool) {
+        defaults.set(enabled, forKey: "demo_mode")
+        if enabled {
+            mode = .demo
+            health = HealthState(ok: true, paired: true, pairingOpen: false)
+            telemetry = .demo
+            status = .demo
+            soundbar = .demo
+            streamBox = .demo
+            flash("Demo mode active")
+        } else {
+            mode = .standby
+            if !tvIp.isEmpty { Task { await refresh() } }
+        }
+    }
+
+    func connectTv(ipRaw: String, tokenOverride: String? = nil, macRaw: String? = nil) {
+        let ip = ipRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard LanRules.isPrivateTvLanIp(ip) else {
+            flash(ip == "127.0.0.1" ? "Enter your TV's LAN IP (192.168.x.x), not 127.0.0.1" : "Enter a private LAN IP (192.168.x.x / 10.x)")
+            return
+        }
+        let trimmedTok = tokenOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextTok = (trimmedTok?.isEmpty == false) ? trimmedTok! : token
+        let nextMac = macRaw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? tvMac
+        defaults.set(ip, forKey: "tv_ip")
+        defaults.set(nextMac, forKey: "tv_mac")
+        defaults.set(nextTok, forKey: "token")
+        defaults.set(false, forKey: "demo_mode")
+        tvIp = ip
+        tvMac = nextMac
+        token = nextTok
+        mode = .standby
+        Task { await refresh(autoPair: nextTok.isEmpty) }
+    }
+
+    func powerOn() {
+        if mode == .demo {
+            demoPowerOn = true
+            flash("Power ON (Demo)")
+            return
+        }
+        if !tvMac.isEmpty {
+            let mac = tvMac
+            let ip = tvIp
+            Task {
+                let sent = await Task.detached { [client] in client.sendWakeOnLan(mac: mac, tvIp: ip) }.value
+                flash(sent ? "Wake-on-LAN sent" : "Invalid TV MAC (AA:BB:CC:DD:EE:FF)")
+                if sent {
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    await refresh()
+                }
+            }
+            return
+        }
+        sendRemoteKey("KEY_POWER", label: "Power")
+    }
+
+    func powerOff() {
+        if mode == .demo {
+            demoPowerOn = false
+            flash("Standby (Demo)")
+            return
+        }
+        guard LanRules.isPrivateTvLanIp(tvIp) else {
+            flash("Set your TV's LAN IP first")
+            return
+        }
+        Task {
+            if wsToken.isEmpty {
+                wsPairing = true
+                toast = "Check TV — press Allow once (30s)..."
+            }
+            let (ok, newTok, err) = await client.ws.sendKeys(ip: tvIp, keys: ["KEY_POWER"], wsToken: wsToken, delayMs: 0)
+            if let newTok, !newTok.isEmpty {
+                wsToken = newTok
+                defaults.set(newTok, forKey: "ws_token")
+            }
+            wsPairing = false
+            if ok {
+                mode = .standby
+                flash("Standby sent")
+            } else {
+                flash(err ?? "Could not reach TV remote (:8002)")
+            }
+        }
+    }
+
+    func sendRemoteKey(_ keyCode: String, label: String? = nil) {
+        if mode == .demo {
+            flash("\(label ?? keyCode) (Demo)")
+            return
+        }
+        guard LanRules.isPrivateTvLanIp(tvIp) else {
+            flash("Set your TV's LAN IP first")
+            return
+        }
+        Task {
+            let needsPair = wsToken.isEmpty
+            if needsPair {
+                wsPairing = true
+                toast = "Check TV — press Allow once (30s)..."
+            }
+            let (ok, newTok, err) = await client.ws.sendKeys(ip: tvIp, keys: [keyCode], wsToken: wsToken, delayMs: 0)
+            if let newTok, !newTok.isEmpty {
+                wsToken = newTok
+                defaults.set(newTok, forKey: "ws_token")
+            }
+            wsPairing = false
+            if !ok {
+                flash(err ?? "TV remote (:8002) unreachable")
+            } else if needsPair, let label {
+                flash("Paired · \(label) sent")
+            }
+        }
+    }
+
+    func pairSamsungRemote(ipOverride: String? = nil) {
+        guard !wsPairing else { return }
+        let ip = (ipOverride?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? tvIp).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard LanRules.isPrivateTvLanIp(ip) else {
+            flash(ip == "127.0.0.1" ? "Enter your TV's LAN IP (192.168.x.x), not 127.0.0.1" : "Enter your TV's private LAN IP first")
+            return
+        }
+        if ip != tvIp {
+            tvIp = ip
+            defaults.set(ip, forKey: "tv_ip")
+        }
+        Task {
+            wsPairing = true
+            toast = "Check TV — press Allow once (30s)..."
+            let (ok, newTok, err) = await client.ws.pair(ip: ip, timeoutSec: 30)
+            if let newTok, !newTok.isEmpty {
+                wsToken = newTok
+                defaults.set(newTok, forKey: "ws_token")
+            }
+            wsPairing = false
+            if ok && (newTok?.isEmpty == false) {
+                flash("TV remote paired — token saved")
+            } else if ok {
+                flash("TV remote connected")
+            } else {
+                flash(err ?? "TV remote pairing failed")
+            }
+        }
+    }
+
+    func openTvDevMode(ipOverride: String? = nil) {
+        guard !wsPairing else { return }
+        let ip = (ipOverride?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? tvIp).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard LanRules.isPrivateTvLanIp(ip) else {
+            flash(ip == "127.0.0.1" ? "Enter your TV's LAN IP (192.168.x.x), not 127.0.0.1" : "Enter your TV's private LAN IP first")
+            return
+        }
+        if ip != tvIp {
+            tvIp = ip
+            defaults.set(ip, forKey: "tv_ip")
+        }
+        Task {
+            let needsPair = wsToken.isEmpty
+            wsPairing = true
+            toast = needsPair ? "Check TV — press Allow once, then sending 1-2-3-4-5..." : "Sending 1-2-3-4-5 to App Settings..."
+            let (ok, newTok, err) = await client.ws.sendKeys(ip: ip, keys: LanRules.devModeKeys, wsToken: wsToken, delayMs: 120)
+            if let newTok, !newTok.isEmpty {
+                wsToken = newTok
+                defaults.set(newTok, forKey: "ws_token")
+            }
+            wsPairing = false
+            flash(ok ? "Sent 1-2-3-4-5 — set Host PC IP & reboot TV" : (err ?? "Could not reach TV remote (:8002)"))
+        }
+    }
+
+    func selectSource(_ src: String) {
+        source = src
+        defaults.set(src, forKey: "source")
+        if mode == .demo {
+            flash("Input: \(src.uppercased())")
+            return
+        }
+        if let keyCode = LanRules.hdmiSourceKey(src), !wsToken.isEmpty, LanRules.isPrivateTvLanIp(tvIp) {
+            Task {
+                let (ok, newTok, err) = await client.ws.sendKeys(ip: tvIp, keys: [keyCode], wsToken: wsToken, delayMs: 0)
+                if let newTok, !newTok.isEmpty {
+                    wsToken = newTok
+                    defaults.set(newTok, forKey: "ws_token")
+                }
+                flash(ok ? "Switched to \(src.uppercased())" : (err ?? "Reading \(src.uppercased())"))
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                await refreshStatusOnly()
+            }
+        } else {
+            Task { await refresh(silent: true) }
+        }
+    }
+
+    private func refreshStatusOnly() async {
+        guard mode == .live, !tvIp.isEmpty else { return }
+        let r = await client.get(ip: tvIp, path: "/avoc/status?source=\(source)")
+        if r.ok, let decoded = try? JSONDecoder().decode(AvocStatus.self, from: r.data) {
+            status = decoded
+        }
+    }
+
+    func refresh(autoPair: Bool = false, silent: Bool = false) async {
+        if mode == .demo {
+            if !silent { flash("Demo telemetry refreshed") }
+            return
+        }
+        if (enableSoundbar || enableStreamBox || enableRoomHeat) && LanRules.isPrivateHubUrl(hubUrl) {
+            await refreshHub(silent: true)
+        }
+        guard !tvIp.isEmpty else {
+            if !silent { flash("Tap TV pill to set your TV IP") }
+            return
+        }
+        if !silent { busy = true }
+        let ip = tvIp
+        let src = source
+        let devInfo: TvDeviceInfo? = (silent && !tvModel.isEmpty && !tvMac.isEmpty) ? nil : await client.getSamsungDeviceInfo(ip: ip)
+        let hReply = await client.get(ip: ip, path: "/health")
+        if let mac = devInfo?.mac, tvMac.isEmpty {
+            tvMac = mac
+            defaults.set(mac, forKey: "tv_mac")
+        }
+        if let model = devInfo?.model { tvModel = model }
+
+        guard hReply.ok else {
+            mode = .standby
+            tvPowerState = devInfo?.powerState ?? "standby"
+            busy = false
+            if !silent {
+                flash(devInfo != nil ? "\(devInfo?.model ?? ip): \(tvPowerState)" : "TV offline / standby (\(ip))")
+            }
+            return
+        }
+
+        let decodedHealth = (try? JSONDecoder().decode(HealthState.self, from: hReply.data)) ?? HealthState(ok: true)
+        async let tReply = client.get(ip: ip, path: "/system/telemetry")
+        async let sReply = client.get(ip: ip, path: "/avoc/status?source=\(src)")
+        let (tRes, sRes) = await (tReply, sReply)
+
+        mode = .live
+        tvPowerState = devInfo?.powerState ?? "on"
+        health = decodedHealth
+        if tRes.ok, let t = try? JSONDecoder().decode(TelemetryState.self, from: tRes.data) {
+            telemetry = t
+        }
+        if sRes.ok, let s = try? JSONDecoder().decode(AvocStatus.self, from: sRes.data) {
+            status = s
+        }
+        busy = false
+
+        if autoPair && decodedHealth.tokenRequired != false && !decodedHealth.paired && decodedHealth.pairingOpen {
+            await pairTv()
+        }
+    }
+
+    func pairTv() async {
+        if mode == .demo {
+            flash("Already paired in Demo mode")
+            return
+        }
+        guard !tvIp.isEmpty else {
+            flash("Set TV IP first")
+            return
+        }
+        let r = await client.post(ip: tvIp, path: "/pair", body: [:])
+        if r.ok,
+           let obj = (try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any],
+           let tok = obj["token"] as? String, !tok.isEmpty {
+            token = tok
+            defaults.set(tok, forKey: "token")
+            health.paired = true
+            flash("Paired with TV")
+        } else {
+            flash(r.error ?? "Pairing window closed")
+        }
+    }
+
+    func setAvoc(label: String, optName: String, method: String, args: [Int], optimistic: (inout AvocStatus) -> Void) {
+        if mode == .demo {
+            optimistic(&status)
+            lastLatencyMs = 19
+            flash("\(label): \(optName)")
+            return
+        }
+        guard canWrite else {
+            flash("Pair TV first")
+            return
+        }
+        let prev = status
+        optimistic(&status)
+        Task {
+            let r = await client.setAvoc(ip: tvIp, token: token, method: method, args: args)
+            if r.ok {
+                if let obj = (try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any],
+                   let ms = obj["elapsedMs"] as? Int {
+                    lastLatencyMs = ms
+                    flash("\(label): \(optName) (\(ms)ms)")
+                } else {
+                    flash("\(label): \(optName)")
+                }
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                await refreshStatusOnly()
+            } else {
+                status = prev
+                flash(r.error ?? "Write failed")
+            }
+        }
+    }
+
+    func setScreensaver(work: Bool, minutes: Int = 20) {
+        if mode == .demo {
+            telemetry.screensaverMode = work ? "work" : "default"
+            telemetry.screensaverWorkRemainingSec = work ? minutes * 60 : 0
+            flash(work ? "Screensaver held \(minutes)m (auto-restores)" : "Normal screensaver restored")
+            return
+        }
+        guard canWrite else { flash("Pair TV first"); return }
+        Task {
+            let r = await client.setScreensaver(ip: tvIp, token: token, mode: work ? "work" : "default", minutes: work ? minutes : nil)
+            if r.ok {
+                flash(work ? "Screensaver held \(minutes)m" : "Normal screensaver")
+                await refresh(silent: true)
+            } else {
+                flash(r.error ?? "Screensaver change failed")
+            }
+        }
+    }
+
+    func tidySmartHub() {
+        if mode == .demo {
+            smartHubBackupJson = "{\"panelpilotBackup\":1,\"tiles\":18}"
+            smartHubTiles = 4
+            flash("Backup saved · Smart Hub 18 → 4 tiles")
+            return
+        }
+        guard canWrite else { flash("Pair TV first"); return }
+        Task {
+            busy = true
+            let getR = await client.get(ip: tvIp, path: "/system/smarthub", token: token)
+            guard getR.ok, let hub = try? JSONDecoder().decode(SmartHubState.self, from: getR.data) else {
+                busy = false
+                flash(getR.error ?? "Could not read Smart Hub")
+                return
+            }
+            defaults.set(getR.rawText, forKey: "smarthub_backup")
+            smartHubBackupJson = getR.rawText
+            let pruned = LanRules.pruneLauncher(hub.launcherList)
+            let postR = await client.setSmartHub(ip: tvIp, token: token, homeRec: "false", launcherList: pruned?.json)
+            busy = false
+            if postR.ok {
+                flash(pruned != nil ? "Backup saved · \(pruned!.before) → \(pruned!.after) tiles" : "Backup saved · recommendations hidden")
+            } else {
+                flash(postR.error ?? "Smart Hub update failed")
+            }
+        }
+    }
+
+    func restoreSmartHub() {
+        if mode == .demo {
+            smartHubTiles = 18
+            flash("Smart Hub restored (18 tiles)")
+            return
+        }
+        guard let raw = defaults.string(forKey: "smarthub_backup"),
+              let data = raw.data(using: .utf8),
+              let hub = try? JSONDecoder().decode(SmartHubState.self, from: data) else {
+            flash("No saved Smart Hub backup yet")
+            return
+        }
+        Task {
+            let r = await client.setSmartHub(ip: tvIp, token: token, homeRec: hub.homeRecommendation, launcherList: hub.launcherList)
+            flash(r.ok ? "Smart Hub restored from backup" : (r.error ?? "Restore failed"))
+        }
+    }
+
+    func setDevIp(_ raw: String) {
+        let ip = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard LanRules.isPrivateLanIp(ip) else {
+            flash("Private LAN IP only (192.168.x.x / 10.x / 127.0.0.1)")
+            return
+        }
+        if mode == .demo {
+            telemetry.devIp = ip
+            flash("Dev IP → \(ip) (restart TV)")
+            return
+        }
+        guard canWrite else { flash("Pair TV first"); return }
+        Task {
+            let r = await client.setDevIp(ip: tvIp, token: token, devIp: ip)
+            if r.ok {
+                flash("Dev IP saved (\(ip)) · restart TV")
+                await refresh(silent: true)
+            } else {
+                flash(r.error ?? "Dev IP write failed")
+            }
+        }
+    }
+
+    func runProbe() {
+        if mode == .demo {
+            probeJson = """
+            {
+              "app": "PanelPilot",
+              "mode": "demo",
+              "verdict": "full",
+              "avocGetters": 35,
+              "allowlistedSetters": 29,
+              "calibratedCallsBlocked": true
+            }
+            """
+            flash("Demo probe ready")
+            return
+        }
+        guard !tvIp.isEmpty else { flash("Set TV IP first"); return }
+        Task {
+            let r = await client.get(ip: tvIp, path: "/probe")
+            if r.ok {
+                probeJson = r.rawText
+                flash("Probe captured (sanitized)")
+            } else if r.code == 404 || (r.error?.localizedCaseInsensitiveContains("unknown route") == true) {
+                flash("Not exposed by \(health.app ?? "this TV bridge") — available on PanelPilot .tpk")
+            } else {
+                flash(r.error ?? "Probe failed")
+            }
+        }
+    }
+}
+
+private extension String {
+    var nonEmpty: String? { isEmpty ? nil : self }
+}

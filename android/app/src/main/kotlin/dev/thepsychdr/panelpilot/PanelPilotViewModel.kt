@@ -8,7 +8,11 @@ import dev.thepsychdr.panelpilot.net.AvocStatus
 import dev.thepsychdr.panelpilot.net.HealthState
 import dev.thepsychdr.panelpilot.net.LanRules
 import dev.thepsychdr.panelpilot.net.PanelPilotClient
+import dev.thepsychdr.panelpilot.net.QuickSetupPreset
+import dev.thepsychdr.panelpilot.net.RoomHeatState
 import dev.thepsychdr.panelpilot.net.SmartHubState
+import dev.thepsychdr.panelpilot.net.SoundbarState
+import dev.thepsychdr.panelpilot.net.StreamBoxState
 import dev.thepsychdr.panelpilot.net.TelemetryState
 import dev.thepsychdr.panelpilot.net.TvDeviceInfo
 import kotlinx.coroutines.Dispatchers
@@ -19,7 +23,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.intOrNull
@@ -27,14 +34,80 @@ import kotlinx.serialization.json.contentOrNull
 
 enum class ConnMode { DEMO, LIVE, STANDBY }
 
+enum class PanelLayout(
+  val key: String,
+  val label: String,
+  val shortLabel: String,
+  val subtitle: String,
+) {
+  AV_IPHONE("av_iphone", "1 · AV Remote iPhone", "AV iOS", "Exact AV Remote iOS palette: Liquid Glass, sky blue TV, lavender Bar, amber Box"),
+  AV_OG("av_og", "2 · AV Remote OG", "AV OG", "Clean dark graphite PWA: crisp #38BDF8 blue & structured 14dp cards"),
+  PP_OG("pp_og", "3 · PanelPilot OG", "PP OG", "Machined OLED hardware deck: true black, monospace & subtle instrument amber"),
+  PP_IPHONE("pp_iphone", "4 · PanelPilot iPhone", "PP iOS", "Apple dark-mode titanium: #0A84FF iOS blue, hero hours & round D-Pad"),
+  PP_WEB("pp_web", "5 · Samsung Web Deck", "Web", "Classic <12 KB TV web deck: ice cyan & big hero Panel Hours HUD"),
+  ONE_UI("one_ui", "6 · Samsung One UI", "One UI", "Galaxy-native 24dp squircle cards, Samsung cobalt & airy touch keys"),
+  MONO("mono", "7 · Graphite Mono", "Mono", "Pure monochrome OLED: silver-white highlights, zero color noise + thumb bar"),
+  MIDNIGHT("midnight", "8 · Midnight Silver", "Midnight", "Dark-room zero-glare: dim tungsten silver & warm sand + thumb bar");
+
+  fun next(): PanelLayout = entries[(ordinal + 1) % entries.size]
+  fun prev(): PanelLayout = entries[(ordinal - 1 + entries.size) % entries.size]
+
+  companion object {
+    fun fromKey(raw: String?): PanelLayout = when (raw?.trim()?.lowercase()) {
+      "av_iphone", "glass" -> AV_IPHONE
+      "av_og" -> AV_OG
+      "pp_og", "deck" -> PP_OG
+      "pp_iphone" -> PP_IPHONE
+      "pp_web" -> PP_WEB
+      "one_ui" -> ONE_UI
+      "mono", "studio" -> MONO
+      "midnight", "cinema" -> MIDNIGHT
+      else -> AV_IPHONE
+    }
+  }
+}
+
+data class PaletteOverrides(
+  val tvHex: String = "",
+  val barHex: String = "",
+  val boxHex: String = "",
+  val goldHex: String = "",
+  val surfaceAlpha: Float = 0f,
+) {
+  val hasOverrides: Boolean
+    get() = tvHex.isNotEmpty() || barHex.isNotEmpty() || boxHex.isNotEmpty() || goldHex.isNotEmpty() || surfaceAlpha > 0f
+}
+
+data class ColorPalettePreset(
+  val id: String,
+  val name: String,
+  val tvHex: String,
+  val barHex: String,
+  val boxHex: String,
+  val goldHex: String,
+  val surfaceAlpha: Float,
+)
+
+val COLOR_PALETTE_PRESETS = listOf(
+  ColorPalettePreset("av_ios", "AV Remote", "#5C9EFF", "#B37AFF", "#FF9E1A", "#FFD14D", 0.06f),
+  ColorPalettePreset("apple_dark", "Apple Dark", "#0A84FF", "#BF5AF2", "#FF9F0A", "#FFD60A", 0.08f),
+  ColorPalettePreset("ice_oled", "Ice OLED", "#38BDF8", "#818CF8", "#34D399", "#FBBF24", 0.06f),
+  ColorPalettePreset("mono", "Mono Silver", "#F2F2F7", "#C7C7CC", "#AEAEB2", "#E5E5EA", 0.07f),
+  ColorPalettePreset("tungsten", "Dark Room", "#93B4D8", "#A495C7", "#C8A46B", "#D1B57A", 0.045f),
+  ColorPalettePreset("emerald", "Mint Pro", "#34D399", "#60A5FA", "#F59E0B", "#FDE047", 0.06f),
+)
+
 data class PanelPilotUiState(
   val mode: ConnMode = ConnMode.DEMO,
+  val layout: PanelLayout = PanelLayout.AV_IPHONE,
+  val paletteOverrides: PaletteOverrides = PaletteOverrides(),
   val tvIp: String = "",
   val tvMac: String = "",
   val tvModel: String = "",
   val tvPowerState: String = "",
   val token: String = "",
   val wsToken: String = "",
+  val wsPairing: Boolean = false,
   val demoPowerOn: Boolean = true,
   val source: String = "hdmi4",
   val health: HealthState = HealthState(ok = true, paired = true, pairingOpen = false),
@@ -46,9 +119,59 @@ data class PanelPilotUiState(
   val probeJson: String = "",
   val toast: String? = null,
   val busy: Boolean = false,
+  val enableSoundbar: Boolean = true,
+  val enableStreamBox: Boolean = true,
+  val enableRoomHeat: Boolean = false,
+  val hubUrl: String = "",
+  val hubToken: String = "",
+  val soundbar: SoundbarState = DEMO_SOUNDBAR,
+  val streamBox: StreamBoxState = DEMO_STREAMBOX,
+  val roomHeat: RoomHeatState = DEMO_ROOMHEAT,
 ) {
-  val canWrite: Boolean get() = mode == ConnMode.DEMO || (mode == ConnMode.LIVE && token.isNotBlank())
+  val canWrite: Boolean
+    get() = mode == ConnMode.DEMO || (mode == ConnMode.LIVE && LanRules.canWriteLive(token, health))
+
+  val activePreset: QuickSetupPreset
+    get() = when {
+      !enableSoundbar && !enableStreamBox -> QuickSetupPreset.TV_ONLY
+      enableSoundbar && !enableStreamBox -> QuickSetupPreset.TV_SOUNDBAR
+      else -> QuickSetupPreset.FULL_ROOM
+    }
+
+  val canControlHub: Boolean
+    get() = mode == ConnMode.DEMO || LanRules.isPrivateHubUrl(hubUrl)
 }
+
+val DEMO_SOUNDBAR = SoundbarState(
+  ok = true,
+  name = "Soundbar",
+  on = true,
+  volume = 24,
+  maxVolume = 50,
+  muted = false,
+  input = "tv",
+  soundField = "auto",
+  inputs = listOf("tv", "hdmi1", "hdmi2", "bt"),
+)
+
+val DEMO_STREAMBOX = StreamBoxState(
+  ok = true,
+  name = "Streaming Box",
+  awake = true,
+  topApp = "Plex",
+  mediaState = "Playing",
+  mediaTitle = "Cinema Stream",
+  hdrMode = "HDR10",
+  pcmfxInstalled = true,
+  pcmfxEnabled = false,
+)
+
+val DEMO_ROOMHEAT = RoomHeatState(
+  ok = true,
+  mode = "off",
+  level = "cozy",
+  summary = "Standby · Ready",
+)
 
 val DEMO_TELEMETRY = TelemetryState(
   ok = true,
@@ -128,6 +251,16 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
         }
       }
     }
+    // Lightweight 8s auto-poll while LIVE so HDR badge, Picture Mode, and panel health stay fresh automatically
+    viewModelScope.launch {
+      while (true) {
+        delay(8000)
+        val cur = _ui.value
+        if (cur.mode == ConnMode.LIVE && cur.tvIp.isNotBlank() && !cur.busy && !cur.wsPairing) {
+          refresh(silent = true)
+        }
+      }
+    }
   }
 
   private fun loadInitial(): PanelPilotUiState {
@@ -137,8 +270,23 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
     val wsTok = prefs.getString("ws_token", "").orEmpty()
     val src = prefs.getString("source", "hdmi4").orEmpty()
     val demo = prefs.getBoolean("demo_mode", ip.isBlank())
+    val layout = PanelLayout.fromKey(prefs.getString("layout", null))
+    val enBar = if (prefs.contains("mod_soundbar")) prefs.getBoolean("mod_soundbar", true) else true
+    val enBox = if (prefs.contains("mod_streambox")) prefs.getBoolean("mod_streambox", true) else true
+    val enHeat = prefs.getBoolean("mod_roomheat", false)
+    val hubUrl = prefs.getString("hub_url", "").orEmpty()
+    val hubTok = prefs.getString("hub_token", "").orEmpty()
+    val overrides = PaletteOverrides(
+      tvHex = prefs.getString("pal_tv", "").orEmpty(),
+      barHex = prefs.getString("pal_bar", "").orEmpty(),
+      boxHex = prefs.getString("pal_box", "").orEmpty(),
+      goldHex = prefs.getString("pal_gold", "").orEmpty(),
+      surfaceAlpha = prefs.getFloat("pal_surface", 0f),
+    )
     return PanelPilotUiState(
       mode = if (demo) ConnMode.DEMO else ConnMode.STANDBY,
+      layout = layout,
+      paletteOverrides = overrides,
       tvIp = ip,
       tvMac = mac,
       token = tok,
@@ -146,12 +294,272 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       source = src,
       telemetry = if (demo) DEMO_TELEMETRY else TelemetryState(),
       status = if (demo) DEMO_STATUS else AvocStatus(),
+      enableSoundbar = enBar,
+      enableStreamBox = enBox,
+      enableRoomHeat = enHeat,
+      hubUrl = hubUrl,
+      hubToken = hubTok,
+      soundbar = if (demo) DEMO_SOUNDBAR else SoundbarState(),
+      streamBox = if (demo) DEMO_STREAMBOX else StreamBoxState(),
+      roomHeat = if (demo) DEMO_ROOMHEAT else RoomHeatState(),
     )
   }
 
   fun clearToast() = _ui.update { it.copy(toast = null) }
 
   private fun flash(msg: String) = _ui.update { it.copy(toast = msg) }
+
+  fun setLayout(next: PanelLayout) {
+    prefs.edit().putString("layout", next.key).apply()
+    _ui.update { it.copy(layout = next, toast = "Layout: ${next.label}") }
+  }
+
+  fun cycleLayout() = setLayout(_ui.value.layout.next())
+
+  fun applyPalettePreset(preset: ColorPalettePreset) {
+    val next = PaletteOverrides(preset.tvHex, preset.barHex, preset.boxHex, preset.goldHex, preset.surfaceAlpha)
+    persistPalette(next)
+    _ui.update { it.copy(paletteOverrides = next, toast = "Palette: ${preset.name}") }
+  }
+
+  fun updatePalette(transform: (PaletteOverrides) -> PaletteOverrides) {
+    val next = transform(_ui.value.paletteOverrides)
+    persistPalette(next)
+    _ui.update { it.copy(paletteOverrides = next) }
+  }
+
+  fun resetPalette() {
+    val empty = PaletteOverrides()
+    persistPalette(empty)
+    _ui.update { it.copy(paletteOverrides = empty, toast = "Colors reset to layout default") }
+  }
+
+  private fun persistPalette(p: PaletteOverrides) {
+    prefs.edit()
+      .putString("pal_tv", p.tvHex)
+      .putString("pal_bar", p.barHex)
+      .putString("pal_box", p.boxHex)
+      .putString("pal_gold", p.goldHex)
+      .putFloat("pal_surface", p.surfaceAlpha)
+      .apply()
+  }
+
+  fun applyQuickPreset(preset: QuickSetupPreset) {
+    val (enBar, enBox) = when (preset) {
+      QuickSetupPreset.TV_ONLY -> false to false
+      QuickSetupPreset.TV_SOUNDBAR -> true to false
+      QuickSetupPreset.FULL_ROOM -> true to true
+    }
+    val enHeat = if (preset == QuickSetupPreset.TV_ONLY) false else _ui.value.enableRoomHeat
+    prefs.edit()
+      .putBoolean("mod_soundbar", enBar)
+      .putBoolean("mod_streambox", enBox)
+      .putBoolean("mod_roomheat", enHeat)
+      .apply()
+    _ui.update { it.copy(enableSoundbar = enBar, enableStreamBox = enBox, enableRoomHeat = enHeat, toast = "Quick Setup: ${preset.label}") }
+    val cur = _ui.value
+    if ((enBar || enBox || enHeat) && cur.mode != ConnMode.DEMO && LanRules.isPrivateHubUrl(cur.hubUrl)) {
+      refreshHub(silent = true)
+    }
+  }
+
+  fun setRoomHeatEnabled(on: Boolean) {
+    prefs.edit().putBoolean("mod_roomheat", on).apply()
+    _ui.update { it.copy(enableRoomHeat = on, toast = if (on) "Room Heat module enabled" else "Room Heat module hidden") }
+    if (on && _ui.value.mode != ConnMode.DEMO && LanRules.isPrivateHubUrl(_ui.value.hubUrl)) {
+      refreshHub(silent = true)
+    }
+  }
+
+  fun heatSet(action: String, level: String? = null, label: String) {
+    val valJson: JsonElement = if (level != null) JsonPrimitive(level) else JsonNull
+    sendHubAct("heat", action, valJson, label) {
+      if (action == "on") {
+        val lv = level ?: "cozy"
+        it.copy(roomHeat = it.roomHeat.copy(mode = "on", level = lv, summary = if (lv == "freezing") "Max heat active" else "Cozy heat active"))
+      } else {
+        it.copy(roomHeat = it.roomHeat.copy(mode = "off", summary = if (action == "stop") "Stopped" else "Cooling down"))
+      }
+    }
+  }
+
+  fun setSoundbarEnabled(on: Boolean) {
+    prefs.edit().putBoolean("mod_soundbar", on).apply()
+    _ui.update { it.copy(enableSoundbar = on, toast = if (on) "Soundbar module enabled" else "Soundbar module hidden") }
+    if (on && _ui.value.mode != ConnMode.DEMO && LanRules.isPrivateHubUrl(_ui.value.hubUrl)) {
+      refreshHub(silent = true)
+    }
+  }
+
+  fun setStreamBoxEnabled(on: Boolean) {
+    prefs.edit().putBoolean("mod_streambox", on).apply()
+    _ui.update { it.copy(enableStreamBox = on, toast = if (on) "Streaming Box module enabled" else "Streaming Box module hidden") }
+    if (on && _ui.value.mode != ConnMode.DEMO && LanRules.isPrivateHubUrl(_ui.value.hubUrl)) {
+      refreshHub(silent = true)
+    }
+  }
+
+  fun saveHubConfig(urlRaw: String, tokenRaw: String) {
+    val cleanUrl = urlRaw.trim()
+    val cleanTok = tokenRaw.trim()
+    if (cleanUrl.isNotEmpty() && !LanRules.isPrivateHubUrl(cleanUrl)) {
+      flash("Hub URL must be private LAN / Tailscale (http/https)")
+      return
+    }
+    prefs.edit().putString("hub_url", cleanUrl).putString("hub_token", cleanTok).apply()
+    _ui.update { it.copy(hubUrl = cleanUrl, hubToken = cleanTok) }
+    if (cleanUrl.isNotEmpty()) refreshHub(silent = false) else flash("AV Hub cleared")
+  }
+
+  fun refreshHub(silent: Boolean = true) {
+    val cur = _ui.value
+    if (cur.mode == ConnMode.DEMO || (!cur.enableSoundbar && !cur.enableStreamBox && !cur.enableRoomHeat) || !LanRules.isPrivateHubUrl(cur.hubUrl)) return
+    viewModelScope.launch {
+      val r = withContext(Dispatchers.IO) { client.hubGetState(cur.hubUrl, cur.hubToken) }
+      if (r.ok) {
+        val (bar, box, heat) = LanRules.parseHubState(r.body)
+        _ui.update {
+          it.copy(
+            soundbar = bar ?: it.soundbar,
+            streamBox = box ?: it.streamBox,
+            roomHeat = heat ?: it.roomHeat,
+            toast = if (silent) it.toast else "AV Hub synced",
+          )
+        }
+      } else if (!silent) {
+        flash(r.error ?: "AV Hub unreachable")
+      }
+    }
+  }
+
+  private fun sendHubAct(
+    device: String,
+    action: String,
+    value: JsonElement = JsonNull,
+    label: String,
+    demoMutate: (PanelPilotUiState) -> PanelPilotUiState,
+  ) {
+    val cur = _ui.value
+    if (cur.mode == ConnMode.DEMO) {
+      _ui.update { demoMutate(it).copy(toast = "$label (Demo)") }
+      return
+    }
+    if (!LanRules.isPrivateHubUrl(cur.hubUrl)) {
+      flash("Add your AV Hub URL in Quick Setup")
+      return
+    }
+    viewModelScope.launch {
+      val r = withContext(Dispatchers.IO) { client.hubAct(cur.hubUrl, cur.hubToken, device, action, value) }
+      if (r.ok) {
+        val stateObj = r.body["state"] as? JsonObject
+        if (stateObj != null) {
+          val (bar, box, heat) = LanRules.parseHubState(stateObj)
+          _ui.update { it.copy(soundbar = bar ?: it.soundbar, streamBox = box ?: it.streamBox, roomHeat = heat ?: it.roomHeat, toast = label) }
+        } else {
+          flash(label)
+          refreshHub(silent = true)
+        }
+      } else {
+        flash(r.error ?: "$label failed")
+      }
+    }
+  }
+
+  fun barTogglePower() {
+    val nextOn = !_ui.value.soundbar.on
+    sendHubAct("bar", "power", JsonPrimitive(if (nextOn) "on" else "off"), if (nextOn) "Soundbar On" else "Soundbar Standby") {
+      it.copy(soundbar = it.soundbar.copy(on = nextOn))
+    }
+  }
+
+  fun barToggleMute() {
+    val nextMuted = !_ui.value.soundbar.muted
+    sendHubAct("bar", "mute", JsonPrimitive(if (nextMuted) "on" else "off"), if (nextMuted) "Soundbar Muted" else "Soundbar Unmuted") {
+      it.copy(soundbar = it.soundbar.copy(muted = nextMuted))
+    }
+  }
+
+  fun barStepVolume(delta: Int) {
+    val b = _ui.value.soundbar
+    barSetVolume(b.volume + delta)
+  }
+
+  fun barSetVolume(target: Int) {
+    val clamped = target.coerceIn(0, _ui.value.soundbar.maxVolume)
+    sendHubAct("bar", "volume", JsonPrimitive(clamped), "Soundbar Vol $clamped") {
+      it.copy(soundbar = it.soundbar.copy(volume = clamped, muted = false))
+    }
+  }
+
+  fun movieMode() {
+    val cur = _ui.value
+    if (cur.mode == ConnMode.DEMO) {
+      _ui.update {
+        it.copy(
+          demoPowerOn = true,
+          soundbar = if (it.enableSoundbar) it.soundbar.copy(on = true, muted = false) else it.soundbar,
+          streamBox = if (it.enableStreamBox) it.streamBox.copy(awake = true) else it.streamBox,
+          status = it.status.copy(pictureMode = 65538, pictureModeName = "MOVIE"),
+          toast = "Movie Mode active (Demo)",
+        )
+      }
+      return
+    }
+    if (cur.mode != ConnMode.LIVE) powerOn()
+    if (cur.canWrite) {
+      setAvoc("Movie Mode", "Movie", "SetPictureMode", listOf(65538, 0)) {
+        it.copy(pictureMode = 65538, pictureModeName = "MOVIE")
+      }
+    }
+    if ((cur.enableSoundbar || cur.enableStreamBox) && LanRules.isPrivateHubUrl(cur.hubUrl)) {
+      sendHubAct("chain", "baseline", JsonNull, "Movie Mode · Room Ready") { it }
+    }
+  }
+
+  fun barSelectInput(inp: String) {
+    sendHubAct("bar", "input", JsonPrimitive(inp), "Soundbar: ${inp.uppercase()}") {
+      it.copy(soundbar = it.soundbar.copy(input = inp))
+    }
+  }
+
+  fun barFixCutout() {
+    sendHubAct("bar", "relock", JsonNull, "Soundbar audio relocked") {
+      it.copy(soundbar = it.soundbar.copy(on = true))
+    }
+  }
+
+  fun boxTogglePower() {
+    val nextAwake = !_ui.value.streamBox.awake
+    sendHubAct("cube", "key", JsonPrimitive(if (nextAwake) "wakeup" else "sleep"), if (nextAwake) "Box Wake" else "Box Sleep") {
+      it.copy(streamBox = it.streamBox.copy(awake = nextAwake))
+    }
+  }
+
+  fun boxKey(key: String, label: String) {
+    sendHubAct("cube", "key", JsonPrimitive(key), "Box: $label") {
+      val nextMedia = if (key == "play_pause") {
+        if (it.streamBox.mediaState.equals("playing", ignoreCase = true)) "Paused" else "Playing"
+      } else it.streamBox.mediaState
+      it.copy(streamBox = it.streamBox.copy(awake = true, mediaState = nextMedia))
+    }
+  }
+
+  fun boxSetPcmfx(on: Boolean) {
+    sendHubAct("cube", "pcmfx", JsonPrimitive(if (on) "on" else "off"), if (on) "PCM FX On" else "PCM FX Off") {
+      it.copy(streamBox = it.streamBox.copy(pcmfxEnabled = on))
+    }
+  }
+
+  fun boxSetBoost(mode: String) {
+    val lbl = when (mode) {
+      "off" -> "Box HDR Off"
+      "hlg" -> "Box HDR: HLG"
+      else -> "Box HDR: PQ"
+    }
+    sendHubAct("cube", "boost", JsonPrimitive(mode), lbl) {
+      it.copy(streamBox = it.streamBox.copy(boostMode = mode))
+    }
+  }
 
   fun setDemoMode(enabled: Boolean) {
     prefs.edit().putBoolean("demo_mode", enabled).apply()
@@ -162,6 +570,8 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
           health = HealthState(ok = true, paired = true, pairingOpen = false),
           telemetry = DEMO_TELEMETRY,
           status = DEMO_STATUS,
+          soundbar = DEMO_SOUNDBAR,
+          streamBox = DEMO_STREAMBOX,
           toast = "Demo mode active",
         )
       }
@@ -173,8 +583,8 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
 
   fun connectTv(ipRaw: String, tokenOverride: String? = null, macRaw: String? = null) {
     val ip = ipRaw.trim()
-    if (!LanRules.isPrivateLanIp(ip)) {
-      flash("Enter a private LAN IP (192.168.x.x / 10.x)")
+    if (!LanRules.isPrivateTvLanIp(ip)) {
+      flash(if (ip == "127.0.0.1") "Enter your TV's LAN IP (192.168.x.x), not 127.0.0.1" else "Enter a private LAN IP (192.168.x.x / 10.x)")
       return
     }
     val nextTok = tokenOverride?.trim()?.takeIf { it.isNotEmpty() } ?: _ui.value.token
@@ -208,11 +618,15 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
     }
     if (cur.tvIp.isNotBlank()) {
       viewModelScope.launch {
+        if (cur.wsToken.isBlank()) {
+          _ui.update { it.copy(wsPairing = true, toast = "Check TV — press Allow once (30s)...") }
+        }
         val (ok, newTok, err) = withContext(Dispatchers.IO) { client.sendSamsungKey(cur.tvIp, "KEY_POWER", cur.wsToken) }
         if (!newTok.isNullOrBlank()) {
           prefs.edit().putString("ws_token", newTok).apply()
           _ui.update { it.copy(wsToken = newTok) }
         }
+        _ui.update { it.copy(wsPairing = false) }
         flash(if (ok) "Power signal sent" else (err ?: "Add TV MAC in settings for standby wake"))
       }
     } else {
@@ -231,15 +645,123 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       return
     }
     viewModelScope.launch {
+      if (cur.wsToken.isBlank()) {
+        _ui.update { it.copy(wsPairing = true, toast = "Check TV — press Allow once (30s)...") }
+      }
       val (ok, newTok, err) = withContext(Dispatchers.IO) { client.sendSamsungKey(cur.tvIp, "KEY_POWER", cur.wsToken) }
       if (!newTok.isNullOrBlank()) {
         prefs.edit().putString("ws_token", newTok).apply()
         _ui.update { it.copy(wsToken = newTok) }
       }
       if (ok) {
-        _ui.update { it.copy(mode = ConnMode.STANDBY, toast = "Standby sent") }
+        _ui.update { it.copy(wsPairing = false, mode = ConnMode.STANDBY, toast = "Standby sent") }
       } else {
+        _ui.update { it.copy(wsPairing = false) }
         flash(err ?: "Could not reach TV remote (:8002)")
+      }
+    }
+  }
+
+  fun pairSamsungRemote(ipOverride: String? = null) {
+    val cur = _ui.value
+    if (cur.wsPairing) return
+    val ip = (ipOverride?.trim()?.takeIf { it.isNotEmpty() } ?: cur.tvIp).trim()
+    if (!LanRules.isPrivateTvLanIp(ip)) {
+      flash(if (ip == "127.0.0.1") "Enter your TV's LAN IP (192.168.x.x), not 127.0.0.1" else "Enter your TV's private LAN IP first")
+      return
+    }
+    if (ip != cur.tvIp) {
+      prefs.edit().putString("tv_ip", ip).apply()
+      _ui.update { it.copy(tvIp = ip) }
+    }
+    viewModelScope.launch {
+      _ui.update { it.copy(wsPairing = true, toast = "Check TV — press Allow once (30s)...") }
+      val (ok, newTok, err) = withContext(Dispatchers.IO) { client.pairSamsungRemote(ip, timeoutSec = 30L) }
+      if (!newTok.isNullOrBlank()) {
+        prefs.edit().putString("ws_token", newTok).apply()
+        _ui.update { it.copy(wsToken = newTok) }
+      }
+      _ui.update {
+        it.copy(
+          wsPairing = false,
+          toast = when {
+            ok && !newTok.isNullOrBlank() -> "TV remote paired — token saved"
+            ok -> "TV remote connected"
+            else -> err ?: "TV remote pairing failed"
+          },
+        )
+      }
+    }
+  }
+
+  fun openTvDevMode(ipOverride: String? = null) {
+    val cur = _ui.value
+    if (cur.wsPairing) return
+    val ip = (ipOverride?.trim()?.takeIf { it.isNotEmpty() } ?: cur.tvIp).trim()
+    if (!LanRules.isPrivateTvLanIp(ip)) {
+      flash(if (ip == "127.0.0.1") "Enter your TV's LAN IP (192.168.x.x), not 127.0.0.1" else "Enter your TV's private LAN IP first")
+      return
+    }
+    if (ip != cur.tvIp) {
+      prefs.edit().putString("tv_ip", ip).apply()
+      _ui.update { it.copy(tvIp = ip) }
+    }
+    viewModelScope.launch {
+      val needsPair = cur.wsToken.isBlank()
+      _ui.update {
+        it.copy(
+          wsPairing = true,
+          toast = if (needsPair) "Check TV — press Allow once, then sending 1-2-3-4-5..." else "Sending 1-2-3-4-5 to TV Apps...",
+        )
+      }
+      val (ok, newTok, err) = withContext(Dispatchers.IO) {
+        client.sendSamsungKeys(ip, LanRules.DEV_MODE_KEYS, cur.wsToken, delayMs = 120L)
+      }
+      if (!newTok.isNullOrBlank()) {
+        prefs.edit().putString("ws_token", newTok).apply()
+        _ui.update { it.copy(wsToken = newTok) }
+      }
+      _ui.update {
+        it.copy(
+          wsPairing = false,
+          toast = if (ok) "Sent 1-2-3-4-5 — enter Host PC IP & reboot TV" else (err ?: "Could not reach TV remote (:8002)"),
+        )
+      }
+    }
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    client.closeSamsungRemote()
+  }
+
+  fun sendRemoteKey(keyCode: String, label: String? = null) {
+    val cur = _ui.value
+    if (cur.mode == ConnMode.DEMO) {
+      flash("${label ?: keyCode} (Demo)")
+      return
+    }
+    if (!LanRules.isPrivateTvLanIp(cur.tvIp)) {
+      flash("Set your TV's LAN IP first")
+      return
+    }
+    viewModelScope.launch {
+      val needsPair = cur.wsToken.isBlank()
+      if (needsPair) {
+        _ui.update { it.copy(wsPairing = true, toast = "Check TV — press Allow once (30s)...") }
+      }
+      val (ok, newTok, err) = withContext(Dispatchers.IO) {
+        client.sendSamsungKey(cur.tvIp, keyCode, cur.wsToken)
+      }
+      if (!newTok.isNullOrBlank()) {
+        prefs.edit().putString("ws_token", newTok).apply()
+        _ui.update { it.copy(wsToken = newTok) }
+      }
+      _ui.update { it.copy(wsPairing = false) }
+      if (!ok) {
+        flash(err ?: "TV remote (:8002) unreachable")
+      } else if (needsPair && !label.isNullOrBlank()) {
+        flash("Paired · $label sent")
       }
     }
   }
@@ -247,29 +769,65 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
   fun selectSource(src: String) {
     prefs.edit().putString("source", src).apply()
     _ui.update { it.copy(source = src) }
-    if (_ui.value.mode == ConnMode.DEMO) {
+    val cur = _ui.value
+    if (cur.mode == ConnMode.DEMO) {
       flash("Input: ${src.uppercase()}")
+      return
+    }
+    val keyCode = LanRules.hdmiSourceKey(src)
+    if (keyCode != null && cur.wsToken.isNotBlank() && LanRules.isPrivateTvLanIp(cur.tvIp)) {
+      viewModelScope.launch {
+        val (ok, newTok, err) = withContext(Dispatchers.IO) {
+          client.sendSamsungKey(cur.tvIp, keyCode, cur.wsToken)
+        }
+        if (!newTok.isNullOrBlank()) {
+          prefs.edit().putString("ws_token", newTok).apply()
+          _ui.update { it.copy(wsToken = newTok) }
+        }
+        flash(if (ok) "Switched to ${src.uppercase()}" else (err ?: "Reading ${src.uppercase()}"))
+        delay(250)
+        refreshStatusOnly()
+      }
     } else {
-      refresh()
+      refresh(silent = true)
     }
   }
 
-  fun refresh(autoPair: Boolean = false) {
+  private fun refreshStatusOnly() {
+    val cur = _ui.value
+    if (cur.mode != ConnMode.LIVE || cur.tvIp.isBlank()) return
+    viewModelScope.launch {
+      val ip = cur.tvIp
+      val src = cur.source
+      val status = withContext(Dispatchers.IO) {
+        val s = client.get(ip, "/avoc/status?source=$src")
+        if (s.ok) runCatching { client.json.decodeFromJsonElement<AvocStatus>(s.body) }.getOrNull() else null
+      }
+      if (status != null) {
+        _ui.update { it.copy(status = status) }
+      }
+    }
+  }
+
+  fun refresh(autoPair: Boolean = false, silent: Boolean = false) {
     val cur = _ui.value
     if (cur.mode == ConnMode.DEMO) {
-      flash("Demo telemetry refreshed")
+      if (!silent) flash("Demo telemetry refreshed")
       return
     }
+    if ((cur.enableSoundbar || cur.enableStreamBox || cur.enableRoomHeat) && LanRules.isPrivateHubUrl(cur.hubUrl)) {
+      refreshHub(silent = true)
+    }
     if (cur.tvIp.isBlank()) {
-      flash("Tap TV pill to set your TV IP")
+      if (!silent) flash("Tap TV pill to set your TV IP")
       return
     }
     viewModelScope.launch {
-      _ui.update { it.copy(busy = true) }
+      if (!silent) _ui.update { it.copy(busy = true) }
       val ip = cur.tvIp
       val src = cur.source
       val res = withContext(Dispatchers.IO) {
-        val devInfo = client.getSamsungDeviceInfo(ip)
+        val devInfo = if (silent && cur.tvModel.isNotBlank() && cur.tvMac.isNotBlank()) null else client.getSamsungDeviceInfo(ip)
         val h = client.get(ip, "/health")
         if (!h.ok) return@withContext listOf(devInfo, null, null, null)
         val health = runCatching { client.json.decodeFromJsonElement<HealthState>(h.body) }.getOrDefault(HealthState(ok = true))
@@ -294,7 +852,7 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
             tvPowerState = pwr,
             tvMac = discoveredMac ?: it.tvMac,
             busy = false,
-            toast = if (devInfo != null) "${devInfo.model ?: ip}: $pwr" else "TV offline / standby ($ip)",
+            toast = if (silent) it.toast else if (devInfo != null) "${devInfo.model ?: ip}: $pwr" else "TV offline / standby ($ip)",
           )
         }
         return@launch
@@ -311,7 +869,7 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
           busy = false,
         )
       }
-      if (autoPair && !health.paired && health.pairingOpen) {
+      if (autoPair && health.tokenRequired != false && !health.paired && health.pairingOpen) {
         pairTv()
       }
     }
@@ -356,7 +914,8 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       if (r.ok) {
         val ms = r.body["elapsedMs"]?.jsonPrimitive?.intOrNull
         _ui.update { it.copy(lastLatencyMs = ms, toast = if (ms != null) "$label: $optName (${ms}ms)" else "$label: $optName") }
-        refresh()
+        delay(150)
+        refreshStatusOnly()
       } else {
         _ui.update { it.copy(status = prev, toast = r.error ?: "Write failed") }
       }
@@ -503,6 +1062,9 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       val r = withContext(Dispatchers.IO) { client.get(cur.tvIp, "/probe") }
       if (r.ok) {
         _ui.update { it.copy(probeJson = r.rawText, toast = "Probe captured (sanitized)") }
+      } else if (r.code == 404 || (r.error?.contains("unknown route", ignoreCase = true) == true)) {
+        val appName = cur.health.app ?: "this TV bridge"
+        flash("Not exposed by $appName — available on PanelPilot .tpk")
       } else {
         flash(r.error ?: "Probe failed")
       }

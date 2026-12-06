@@ -1,6 +1,9 @@
 package dev.thepsychdr.panelpilot
 
+import dev.thepsychdr.panelpilot.net.HealthState
 import dev.thepsychdr.panelpilot.net.LanRules
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -15,6 +18,8 @@ class PanelPilotLogicTest {
     assertTrue(LanRules.isPrivateLanIp("10.0.0.12"))
     assertTrue(LanRules.isPrivateLanIp("172.16.4.9"))
     assertTrue(LanRules.isPrivateLanIp("127.0.0.1"))
+    assertTrue(LanRules.isPrivateTvLanIp("192.168.1.50"))
+    assertFalse(LanRules.isPrivateTvLanIp("127.0.0.1"))
     assertFalse(LanRules.isPrivateLanIp("8.8.8.8"))
     assertFalse(LanRules.isPrivateLanIp("172.32.0.1"))
     assertFalse(LanRules.isPrivateLanIp("192.168.1.999"))
@@ -57,5 +62,84 @@ class PanelPilotLogicTest {
     assertEquals(0xFF.toByte(), pkt[101])
     assertNull(LanRules.buildWolPacket("not-a-mac"))
     assertNull(LanRules.buildWolPacket("AA:BB:CC"))
+  }
+
+  @Test
+  fun samsungWsUrlUsesFixedClientNameAndOptionalToken() {
+    val unpaired = LanRules.buildSamsungWsUrl("192.168.1.50")
+    assertEquals(
+      "wss://192.168.1.50:8002/api/v2/channels/samsung.remote.control?name=UGFuZWxQaWxvdA==",
+      unpaired,
+    )
+    val paired = LanRules.buildSamsungWsUrl(" 192.168.1.50 ", "87654321")
+    assertEquals(
+      "wss://192.168.1.50:8002/api/v2/channels/samsung.remote.control?name=UGFuZWxQaWxvdA==&token=87654321",
+      paired,
+    )
+    assertEquals(listOf("KEY_1", "KEY_2", "KEY_3", "KEY_4", "KEY_5"), LanRules.DEV_MODE_KEYS)
+  }
+
+  @Test
+  fun extractSamsungWsTokenReadsDirectAndClientsFallback() {
+    val direct = Json.parseToJsonElement("""{"token":"12345678","clients":[]}""").jsonObject
+    assertEquals("12345678", LanRules.extractSamsungWsToken(direct))
+
+    val clientsFallback = Json.parseToJsonElement(
+      """{"clients":[{"attributes":{"name":"T3RoZXI=","token":"99999999"}},{"attributes":{"name":"UGFuZWxQaWxvdA==","token":"87654321"}}]}"""
+    ).jsonObject
+    assertEquals("87654321", LanRules.extractSamsungWsToken(clientsFallback))
+
+    val firstClientFallback = Json.parseToJsonElement(
+      """{"clients":[{"attributes":{"name":"U29tZU5hbWU=","token":"55555555"}}]}"""
+    ).jsonObject
+    assertEquals("55555555", LanRules.extractSamsungWsToken(firstClientFallback))
+
+    val empty = Json.parseToJsonElement("""{"clients":[]}""").jsonObject
+    assertNull(LanRules.extractSamsungWsToken(empty))
+    assertNull(LanRules.extractSamsungWsToken(null))
+  }
+
+  @Test
+  fun canWriteLiveRespectsTokenRequiredAndTokenlessBridges() {
+    assertFalse(LanRules.canWriteLive("", HealthState(ok = true, paired = true)))
+    assertTrue(LanRules.canWriteLive("abc123", HealthState(ok = true, paired = true)))
+    assertTrue(LanRules.canWriteLive("", HealthState(ok = true, tokenRequired = false, writesAllowed = true)))
+    assertFalse(LanRules.canWriteLive("", HealthState(ok = true, tokenRequired = false, writesAllowed = false)))
+    assertFalse(LanRules.canWriteLive("", HealthState(ok = true, tokenRequired = true, writesAllowed = true)))
+  }
+
+  @Test
+  fun hdmiSourceKeyMapsInputs() {
+    assertEquals("KEY_HDMI1", LanRules.hdmiSourceKey("hdmi1"))
+    assertEquals("KEY_HDMI4", LanRules.hdmiSourceKey(" HDMI4 "))
+    assertNull(LanRules.hdmiSourceKey("tv"))
+  }
+
+  @Test
+  fun panelLayoutCyclesAndParsesCleanly() {
+    assertEquals(8, PanelLayout.entries.size)
+    assertEquals(PanelLayout.AV_IPHONE, PanelLayout.fromKey(null))
+    assertEquals(PanelLayout.AV_IPHONE, PanelLayout.fromKey("glass"))
+    assertEquals(PanelLayout.AV_OG, PanelLayout.fromKey("av_og"))
+    assertEquals(PanelLayout.MONO, PanelLayout.fromKey("STUDIO"))
+    assertEquals(PanelLayout.MIDNIGHT, PanelLayout.fromKey("cinema"))
+    assertEquals(PanelLayout.AV_OG, PanelLayout.AV_IPHONE.next())
+    assertEquals(PanelLayout.AV_IPHONE, PanelLayout.MIDNIGHT.next())
+    assertEquals(PanelLayout.MIDNIGHT, PanelLayout.AV_IPHONE.prev())
+  }
+
+  @Test
+  fun privateHubUrlAndStateParsing() {
+    assertTrue(LanRules.isPrivateHubUrl("http://192.168.1.50:8448"))
+    assertTrue(LanRules.isPrivateHubUrl("https://hub.example.ts.net:8448"))
+    assertTrue(LanRules.isPrivateHubUrl("http://100.88.12.34:8448"))
+    assertTrue(LanRules.isPrivateHubUrl("http://avhub.local:8448"))
+    assertFalse(LanRules.isPrivateHubUrl("https://evil.example.com/act"))
+    assertFalse(LanRules.isPrivateHubUrl("ftp://192.168.1.50/state"))
+    val raw = """{"bar":{"ok":true,"name":"Bar","power":"active","volume":22,"mute":false,"input":"tv"},"cube":{"ok":true,"awake":true,"top":{"label":"Plex"}},"heat":{"ok":true,"mode":"on","level":"cozy","warming":"Warming"}}"""
+    val (bar, box, heat) = LanRules.parseHubState(kotlinx.serialization.json.Json.parseToJsonElement(raw) as kotlinx.serialization.json.JsonObject)
+    assertTrue(bar != null && bar.on && bar.volume == 22 && bar.inputLabel() == "eARC")
+    assertTrue(box != null && box.awake && box.topApp == "Plex")
+    assertTrue(heat != null && heat.isOn && heat.level == "cozy")
   }
 }
