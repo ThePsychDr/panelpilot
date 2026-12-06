@@ -3,10 +3,10 @@
 A fast local phone remote, HDR/Game Bar controller, and OLED health tool for Samsung Tizen TVs — with modular Soundbar and Streaming Box cards built in so you can run your whole living-room setup from one screen instead of fighting Samsung's laggy menus or SmartThings. The TV side runs directly on Tizen (port `47812`) with a `<12 KB` web UI plus native Android and iOS apps: no PC server, no Samsung account, and no root needed for TV control (and optional Soundbar + Streaming Box cards connect if you run a local LAN hub).
 
 <p align="center">
-  <img src="docs/screenshots/room.png" alt="PanelPilot Room view showing Box to TV to Soundbar signal chain, HDR and Modes, Movie mode, Soundbar volume and inputs, and Streaming Box transport" width="205">
-  <img src="docs/screenshots/remote.png" alt="PanelPilot Samsung TV remote with Power, Volume, D-Pad, Menus, and Dev Mode 12345 helper" width="205">
-  <img src="docs/screenshots/gamebar.png" alt="PanelPilot Game Mode, HDR10+ Gaming, HGiG, and Peak Brightness toggles" width="205">
-  <img src="docs/screenshots/health.png" alt="PanelPilot panel hours, Pixel Refresh counts, and SoC temperature" width="205">
+  <img src="docs/screenshots/room.png" alt="PanelPilot Room tab on iPhone showing Box to TV to Soundbar signal chain, HDR and Modes, Movie mode, Soundbar volume and inputs, and Streaming Box transport" width="200">
+  <img src="docs/screenshots/gamebar.png" alt="PanelPilot Picture tab on iPhone showing HDMI 1-4, Game Mode, HDR10+ Gaming, HGiG, HDMI Black Level, Peak Brightness, Picture Mode, and OLED Screensaver hold" width="200">
+  <img src="docs/screenshots/remote.png" alt="PanelPilot Remote tab on iPhone showing Samsung :8002 Power, Menus, Dev Mode 12345 helper, Volume and Playback, and D-Pad navigation" width="200">
+  <img src="docs/screenshots/health.png" alt="PanelPilot Health tab on iPhone showing No-Root AVOC On-Screen Signal, OLED Panel Diagnostics, Smart Hub Tidy backup and restore, Developer Mode IP, and Compatibility Probe" width="200">
 </p>
 
 ## Why it feels fast (how it talks to the TV)
