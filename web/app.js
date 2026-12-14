@@ -59,7 +59,7 @@ function doPair(){
   api('/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(function(r){
     if(r.status===200&&r.j.token){tok=r.j.token;try{localStorage.setItem(KEY,tok)}catch(e){}toast('Paired');refresh()}
     else toast((r.j&&r.j.error)||'Could not pair');
-  });
+  }).catch(function(){toast('Cannot reach the TV')});
 }
 function showAdd(){
   var url=location.origin+'/#t='+tok,box=$('addbox');box.textContent='';
@@ -143,11 +143,24 @@ function ss(b){post('/system/screensaver',b).then(function(r){if(r.status===200)
 
 // Dev mode IP
 var devCard=card('Developer mode IP'),devBody=h('div');devCard.appendChild(devBody);
-var IPRX=/^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|127\.0\.0\.1)$/;
+function isValidDevIp(ip){
+  if(!ip||ip.length>15)return false;
+  var p=ip.split('.');if(p.length!==4)return false;
+  var o=[],i,n;
+  for(i=0;i<4;i++){if(!/^(0|[1-9]\d{0,2})$/.test(p[i]))return false;n=Number(p[i]);if(n>255)return false;o.push(n)}
+  if(o[0]===127)return o[1]===0&&o[2]===0&&o[3]===1;
+  return o[0]===10||(o[0]===192&&o[1]===168)||(o[0]===172&&o[1]>=16&&o[1]<=31);
+}
 function renderDev(){
-  devBody.textContent='';
   var t=telem||{};
-  devBody.appendChild(h('p',{text:'Current: '+(t.devIp||'not set')}));
+  var cur=$('devip-cur'),existing=$('devip');
+  if(existing&&cur){
+    cur.textContent='Current: '+(t.devIp||'not set');
+    setWrites();
+    return;
+  }
+  devBody.textContent='';
+  devBody.appendChild(h('p',{id:'devip-cur',text:'Current: '+(t.devIp||'not set')}));
   var inp=h('input',{type:'text',id:'devip',placeholder:'e.g. 192.168.1.20',inputmode:'decimal',autocomplete:'off',autocapitalize:'off'});
   devBody.appendChild(inp);
   var row=h('div',{cls:'row'});
@@ -160,9 +173,9 @@ function renderDev(){
   setWrites();
 }
 function setIp(ip){
-  if(!IPRX.test(ip)){toast('Use a private LAN address (10.x, 172.16-31.x, 192.168.x)');return}
+  if(!isValidDevIp(ip)){toast('Use a private LAN address (10.x, 172.16-31.x, 192.168.x)');return}
   if(!confirm('Set developer IP to '+ip+'? Takes effect after the TV restarts.'))return;
-  post('/system/devip',{ip:ip}).then(function(r){if(r.status===200){if(r.j.previousIp&&r.j.previousIp!==ip){try{localStorage.setItem(PREV,r.j.previousIp)}catch(e){}}toast('Saved. Restart the TV to apply.');loadTelem()}});
+  post('/system/devip',{ip:ip}).then(function(r){if(r.status===200){if(r.j.previousIp&&r.j.previousIp!==ip){try{localStorage.setItem(PREV,r.j.previousIp)}catch(e){}}devBody.textContent='';toast('Saved. Restart the TV to apply.');loadTelem()}});
 }
 
 // Smart Hub
@@ -231,6 +244,7 @@ function restore(ev){
   var rd=new FileReader();
   rd.onload=function(){
     var b;try{b=JSON.parse(rd.result)}catch(e){toast('Not a valid backup file');return}
+    if(!b||typeof b!=='object'||Array.isArray(b)){toast('Not a valid backup file');return}
     var body={};
     if(typeof b.homeRecommendation==='string')body.homeRecommendation=b.homeRecommendation;
     if(typeof b.launcherList==='string')body.launcherList=b.launcherList;
@@ -238,6 +252,7 @@ function restore(ev){
     if(!confirm('Restore Smart Hub from '+f.name+'?'))return;
     post('/system/smarthub',body).then(function(r){if(r.status===200)toast('Smart Hub restored')});
   };
+  rd.onerror=function(){toast('Could not read backup file')};
   rd.readAsText(f);ev.target.value='';
 }
 

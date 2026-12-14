@@ -5,7 +5,7 @@ namespace PanelPilot
     {
         public const string AppId = "dev.thepsychdr.panelpilot";
         public const string ProductName = "PanelPilot";
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
         public const int DefaultPort = 47812;
 
         public const int MaxHeaderBytes = 16 * 1024;

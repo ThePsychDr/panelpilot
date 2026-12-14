@@ -35,6 +35,46 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
+/**
+ * Compile-time gate for optional hub-managed bridge controls and Dev Mode IP presets.
+ * Public builds keep this `false` so no personal host presets or root controls are exposed.
+ */
+const val ENABLE_PERSONAL_ROOT = false
+
+data class DevIpPreset(
+  val label: String,
+  val shortLabel: String,
+  val ip: String,
+)
+
+val DEV_MODE_IP_PRESETS: List<DevIpPreset> = emptyList()
+
+data class HubRootState(
+  val bridgeDirectOk: Boolean = false,
+  val hubChecked: Boolean = false,
+  val hubRootOk: Boolean? = null,
+  val hubTransport: String? = null,
+  val hubAcquiredAt: String? = null,
+  val hubLatencyMs: Int? = null,
+  val hubError: String? = null,
+  val hubTelemetryAvailable: Boolean = false,
+  val devModeEnabled: Boolean? = null,
+) {
+  val bridgeLive: Boolean
+    get() = bridgeDirectOk || hubTransport == "tv_http" || hubTelemetryAvailable
+
+  fun summaryBadge(hubLinked: Boolean, isDemo: Boolean): String = when {
+    isDemo -> "BRIDGE + ROOT (DEMO)"
+    bridgeDirectOk && hubRootOk == true -> "DIRECT :47812 · ROOT LIVE"
+    bridgeDirectOk -> "DIRECT :47812 LIVE"
+    hubRootOk == true && hubTransport == "tv_http" -> "HUB :47812 · ROOT LIVE"
+    hubRootOk == true -> "HUB ROOT (${hubTransport ?: "SSH"})"
+    hubRootOk == false -> "ROOT DOWN"
+    hubLinked -> "HUB LINKED"
+    else -> "BRIDGE OFFLINE"
+  }
+}
+
 @Serializable
 data class HealthState(
   val ok: Boolean = false,
@@ -201,9 +241,29 @@ data class StreamBoxState(
   val mediaTitle: String = "",
   val hdrMode: String = "",
   val boostMode: String = "off",
+  val boostState: String = "",
+  val dynamicRange: String = "",
   val pcmfxInstalled: Boolean = false,
   val pcmfxEnabled: Boolean = false,
-)
+) {
+  fun hdrHandshakeSummary(tvHdrLabel: String, tvOk: Boolean, hubConnected: Boolean): String {
+    if (!hubConnected) return "Link Hub in Connect to switch Box HDR"
+    val tvSide = if (tvOk) tvHdrLabel else "Standby"
+    if (!ok) return "Box offline · TV sees $tvSide"
+    val bState = boostState.lowercase()
+    val bMode = boostMode.lowercase()
+    if (bState == "real-hdr") return "Box: Real HDR (auto) → TV: $tvSide"
+    if (dynamicRange.isNotEmpty() && !dynamicRange.equals("adaptive", ignoreCase = true) && bMode == "off") {
+      return "Box Range is ${dynamicRange.replaceFirstChar { it.uppercase() }} (needs Adaptive) · TV: $tvSide"
+    }
+    val boxSide = when (bMode) {
+      "hdr" -> "PQ flag"
+      "hlg" -> "HLG flag"
+      else -> if (hdrMode.uppercase().contains("HDR")) "Auto HDR" else "SDR (auto)"
+    }
+    return "Box: $boxSide → TV: $tvSide"
+  }
+}
 
 data class RoomHeatState(
   val ok: Boolean = false,
@@ -233,6 +293,120 @@ object LanRules {
     "hdmi3" -> "KEY_HDMI3"
     "hdmi4" -> "KEY_HDMI4"
     else -> null
+  }
+
+  fun hubKeyName(samsungKey: String): String? = when (samsungKey.trim().uppercase()) {
+    "KEY_POWER" -> "power"
+    "KEY_HOME" -> "home"
+    "KEY_RETURN" -> "back"
+    "KEY_EXIT" -> "exit"
+    "KEY_UP" -> "up"
+    "KEY_DOWN" -> "down"
+    "KEY_LEFT" -> "left"
+    "KEY_RIGHT" -> "right"
+    "KEY_ENTER" -> "enter"
+    "KEY_MENU" -> "menu"
+    "KEY_CONTENTS" -> "contents"
+    "KEY_SOURCE" -> "source"
+    "KEY_HDMI1" -> "hdmi1"
+    "KEY_HDMI2" -> "hdmi2"
+    "KEY_HDMI3" -> "hdmi3"
+    "KEY_HDMI4" -> "hdmi4"
+    "KEY_VOLUP" -> "vol_up"
+    "KEY_VOLDOWN" -> "vol_down"
+    "KEY_MUTE" -> "mute"
+    "KEY_PLAY" -> "play"
+    "KEY_PAUSE" -> "pause"
+    "KEY_STOP" -> "stop"
+    "KEY_FF" -> "ff"
+    "KEY_REWIND" -> "rewind"
+    "KEY_INFO" -> "info"
+    "KEY_TOOLS" -> "tools"
+    "KEY_GUIDE" -> "guide"
+    "KEY_CAPTION" -> "caption"
+    "KEY_0" -> "0"
+    "KEY_1" -> "1"
+    "KEY_2" -> "2"
+    "KEY_3" -> "3"
+    "KEY_4" -> "4"
+    "KEY_5" -> "5"
+    "KEY_6" -> "6"
+    "KEY_7" -> "7"
+    "KEY_8" -> "8"
+    "KEY_9" -> "9"
+    else -> null
+  }
+
+  /** Parses GET /tv/status from a linked AV Hub into HubRootState. */
+  fun parseHubRootStatus(root: JsonObject, base: HubRootState = HubRootState()): HubRootState {
+    val rootPrim = root["root"] as? JsonPrimitive
+    val rootOk = rootPrim?.booleanOrNull
+    val transport = (root["transport"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    val acquiredAt = (root["acquiredAt"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    val err = (root["error"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    val latMs = (root["latencyMs"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.toInt()
+    return base.copy(
+      hubChecked = true,
+      hubRootOk = rootOk,
+      hubTransport = transport,
+      hubAcquiredAt = acquiredAt,
+      hubLatencyMs = latMs,
+      hubError = if (rootOk == true) null else err,
+    )
+  }
+
+  /** Maps direct AVOC setter calls to linked AV Hub POST /act (device="tv") when direct :47812 is unavailable. */
+  fun hubAvocFallback(method: String, args: List<Int>, source: String): Pair<String, JsonElement>? {
+    val src = source.trim().lowercase().ifBlank { "hdmi4" }
+    return when (method) {
+      "SetGameMode" -> {
+        val v = args.getOrNull(1) ?: return null
+        "gameMode" to buildJsonObject { put("mode", v); put("source", src) }
+      }
+      "SetPeakBrightness" -> {
+        val name = when (args.getOrNull(0)) {
+          0 -> "off"
+          1 -> "medium"
+          2 -> "high"
+          else -> return null
+        }
+        "hdr_tune" to buildJsonObject { put("source", src); put("peak", name) }
+      }
+      "SetHgigMode" -> {
+        val v = args.getOrNull(1) ?: return null
+        if (v !in 0..1) return null
+        "hdr_tune" to buildJsonObject { put("source", src); put("hgig", v) }
+      }
+      "SetHdr10PlusGaming" -> {
+        val name = when (args.getOrNull(0)) {
+          0 -> "off"
+          1 -> "basic"
+          2 -> "advanced"
+          else -> return null
+        }
+        "hdr_tune" to buildJsonObject { put("source", src); put("hdr10PlusGaming", name) }
+      }
+      "SetHdmiBlackLevel" -> {
+        val name = when (args.getOrNull(0)) {
+          0 -> "normal"
+          1 -> "low"
+          2 -> "auto"
+          else -> return null
+        }
+        "hdr_tune" to buildJsonObject { put("source", src); put("hdmiBlackLevel", name) }
+      }
+      "SetPictureMode" -> {
+        when (args.getOrNull(0)) {
+          65547 -> "gameMode" to buildJsonObject { put("mode", 1); put("source", src) }
+          65538 -> "pictureMode" to JsonPrimitive("Movie")
+          655360, 655361 -> "pictureMode" to JsonPrimitive("FilmmakerMode")
+          65537 -> "pictureMode" to JsonPrimitive("Standard")
+          65542 -> "pictureMode" to JsonPrimitive("Dynamic")
+          else -> null
+        }
+      }
+      else -> null
+    }
   }
 
   /** True when the TV bridge permits writes either via a saved token or an explicit tokenless local bridge. */
@@ -269,22 +443,26 @@ object LanRules {
   }
 
   fun parseHubState(root: JsonObject): Triple<SoundbarState?, StreamBoxState?, RoomHeatState?> {
+    fun JsonObject?.str(key: String): String? = (this?.get(key) as? JsonPrimitive)?.contentOrNull
+    fun JsonObject?.bool(key: String): Boolean = (this?.get(key) as? JsonPrimitive)?.booleanOrNull == true
+    fun JsonObject?.int(key: String): Int? = (this?.get(key) as? JsonPrimitive)?.intOrNull
+
     val barObj = root["bar"] as? JsonObject
     val parsedBar = barObj?.let { b ->
-      val pwr = b["power"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+      val pwr = b.str("power")?.lowercase().orEmpty()
       val optsObj = b["options"] as? JsonObject
-      val inputsList = runCatching {
-        optsObj?.get("inputs")?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
-      }.getOrDefault(emptyList())
+      val inputsList = (optsObj?.get("inputs") as? JsonArray)
+        ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        .orEmpty()
       SoundbarState(
-        ok = b["ok"]?.jsonPrimitive?.booleanOrNull == true,
-        name = b["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Soundbar",
+        ok = b.bool("ok"),
+        name = b.str("name")?.takeIf { it.isNotBlank() } ?: "Soundbar",
         on = pwr == "active" || pwr == "on",
-        volume = b["volume"]?.jsonPrimitive?.intOrNull ?: 0,
-        maxVolume = b["maxVolume"]?.jsonPrimitive?.intOrNull ?: 50,
-        muted = b["mute"]?.jsonPrimitive?.booleanOrNull == true,
-        input = b["input"]?.jsonPrimitive?.contentOrNull ?: "tv",
-        soundField = b["soundField"]?.jsonPrimitive?.contentOrNull ?: "auto",
+        volume = b.int("volume") ?: 0,
+        maxVolume = b.int("maxVolume") ?: 50,
+        muted = b.bool("mute"),
+        input = b.str("input") ?: "tv",
+        soundField = b.str("soundField") ?: "auto",
         inputs = inputsList.ifEmpty { listOf("tv", "hdmi1", "hdmi2", "bt") },
       )
     }
@@ -295,29 +473,37 @@ object LanRules {
       val hdmi = c["hdmi"] as? JsonObject
       val pcm = c["pcmfx"] as? JsonObject
       val boost = c["boost"] as? JsonObject
-      val boostRunning = boost?.get("running")?.jsonPrimitive?.booleanOrNull == true
-      val boostRaw = boost?.get("mode")?.jsonPrimitive?.contentOrNull?.lowercase() ?: "off"
+      val boostRunning = boost.bool("running")
+      val boostRaw = boost.str("mode")?.lowercase() ?: "off"
+      val boostState = boost.str("state")?.lowercase().orEmpty()
+      val dynRange = c.str("dynamicRange")?.lowercase().orEmpty()
       StreamBoxState(
-        ok = c["ok"]?.jsonPrimitive?.booleanOrNull == true,
-        name = c["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Streaming Box",
-        awake = c["awake"]?.jsonPrimitive?.booleanOrNull == true,
-        topApp = media?.get("label")?.jsonPrimitive?.contentOrNull
-          ?: top?.get("label")?.jsonPrimitive?.contentOrNull.orEmpty(),
-        mediaState = media?.get("state")?.jsonPrimitive?.contentOrNull.orEmpty(),
-        mediaTitle = media?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty(),
-        hdrMode = hdmi?.get("hdr")?.jsonPrimitive?.contentOrNull.orEmpty(),
+        ok = c.bool("ok"),
+        name = c.str("name")?.takeIf { it.isNotBlank() } ?: "Streaming Box",
+        awake = c.bool("awake"),
+        topApp = media.str("label") ?: top.str("label").orEmpty(),
+        mediaState = media.str("state").orEmpty(),
+        mediaTitle = media.str("title").orEmpty(),
+        hdrMode = hdmi.str("hdr").orEmpty(),
         boostMode = if (boostRunning) boostRaw else "off",
-        pcmfxInstalled = pcm?.get("installed")?.jsonPrimitive?.booleanOrNull == true,
-        pcmfxEnabled = pcm?.get("enabled")?.jsonPrimitive?.booleanOrNull == true,
+        boostState = if (boostRunning) boostState else "",
+        dynamicRange = dynRange,
+        pcmfxInstalled = pcm.bool("installed"),
+        pcmfxEnabled = pcm.bool("enabled"),
       )
     }
     val heatObj = root["heat"] as? JsonObject
     val parsedHeat = heatObj?.let { h ->
-      val mode = h["mode"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "off"
-      val level = h["level"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "cozy"
-      val warming = h["warming"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+      val mode = h.str("mode")?.lowercase() ?: "off"
+      val level = h.str("level")?.lowercase() ?: "cozy"
+      val warming = when (val w = h["warming"]) {
+        is JsonPrimitive -> w.contentOrNull?.trim().orEmpty()
+        is JsonArray -> w.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+          .joinToString(" · ")
+        else -> ""
+      }
       RoomHeatState(
-        ok = (h["ok"]?.jsonPrimitive?.booleanOrNull == true) || (h["running"]?.jsonPrimitive?.booleanOrNull == true),
+        ok = h.bool("ok") || h.bool("running"),
         mode = mode,
         level = level,
         summary = warming.ifEmpty { if (mode == "on") "Heating ($level)" else "Off" },
@@ -682,7 +868,7 @@ class PanelPilotClient {
         val warm = wsSocket != null &&
           wsIp == cleanIp &&
           (now - wsLastUsedMs) < wsIdleTimeoutMs &&
-          (cleanTok == null || wsTokenActive == cleanTok || wsTokenActive != null)
+          (cleanTok == null || wsTokenActive == cleanTok)
         val activeWs = if (warm) {
           wsSocket
         } else {
@@ -694,7 +880,15 @@ class PanelPilotClient {
         }
         var sentAll = true
         for (idx in keys.indices) {
-          val cmd = """{"method":"ms.remote.control","params":{"Cmd":"Click","DataOfCmd":"${keys[idx]}","Option":"false","TypeOfRemote":"SendRemoteKey"}}"""
+          val cmd = buildJsonObject {
+            put("method", "ms.remote.control")
+            put("params", buildJsonObject {
+              put("Cmd", "Click")
+              put("DataOfCmd", keys[idx])
+              put("Option", "false")
+              put("TypeOfRemote", "SendRemoteKey")
+            })
+          }.toString()
           if (activeWs == null || !activeWs.send(cmd)) {
             sentAll = false
             break
@@ -719,15 +913,25 @@ class PanelPilotClient {
   fun sendSamsungKey(ip: String, key: String, wsToken: String? = null): Triple<Boolean, String?, String?> =
     sendSamsungKeys(ip, listOf(key), wsToken, delayMs = 0L)
 
-  fun hubGetState(baseUrl: String, token: String): ApiReply {
+  fun hubGet(baseUrl: String, token: String, path: String, timeoutSec: Long? = null): ApiReply {
     val clean = baseUrl.trim().trimEnd('/')
+    val p = if (path.startsWith("/")) path else "/$path"
     if (!LanRules.isPrivateHubUrl(clean)) return ApiReply(0, error = "Private LAN/Tailscale hub URL required")
-    val b = Request.Builder().url("$clean/state").get()
+    val b = Request.Builder().url("$clean$p").get()
     if (token.isNotBlank()) b.header("Authorization", "Bearer $token")
-    return exec(b.build())
+    return exec(b.build(), timeoutSec)
   }
 
-  fun hubAct(baseUrl: String, token: String, device: String, action: String, value: JsonElement = JsonNull): ApiReply {
+  fun hubGetState(baseUrl: String, token: String): ApiReply = hubGet(baseUrl, token, "/state")
+
+  fun hubAct(
+    baseUrl: String,
+    token: String,
+    device: String,
+    action: String,
+    value: JsonElement = JsonNull,
+    timeoutSec: Long? = null,
+  ): ApiReply {
     val clean = baseUrl.trim().trimEnd('/')
     if (!LanRules.isPrivateHubUrl(clean)) return ApiReply(0, error = "Private LAN/Tailscale hub URL required")
     val payload = buildJsonObject {
@@ -739,11 +943,18 @@ class PanelPilotClient {
       .url("$clean/act")
       .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
     if (token.isNotBlank()) b.header("Authorization", "Bearer $token")
-    return exec(b.build())
+    return exec(b.build(), timeoutSec)
   }
 
-  private fun exec(req: Request): ApiReply = try {
-    http.newCall(req).execute().use { res ->
+  private fun exec(req: Request, timeoutSec: Long? = null): ApiReply = try {
+    val clientToUse = if (timeoutSec != null) {
+      http.newBuilder()
+        .readTimeout(timeoutSec, TimeUnit.SECONDS)
+        .writeTimeout(timeoutSec, TimeUnit.SECONDS)
+        .callTimeout(timeoutSec + 5L, TimeUnit.SECONDS)
+        .build()
+    } else http
+    clientToUse.newCall(req).execute().use { res ->
       val text = res.body.string()
       val parsed = runCatching { json.parseToJsonElement(text).jsonObject }.getOrDefault(JsonObject(emptyMap()))
       val err = if (res.isSuccessful) null else parsed["error"]?.jsonPrimitive?.contentOrNull ?: "HTTP ${res.code}"

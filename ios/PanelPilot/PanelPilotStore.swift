@@ -40,6 +40,10 @@ final class PanelPilotStore {
     var soundbar: SoundbarState = .demo
     var streamBox: StreamBoxState = .demo
     var roomHeat: RoomHeatState = .demo
+    var hubRoot: HubRootState = .demo
+    var wakingBridge: Bool = false
+    var acquiringRoot: Bool = false
+    var restartingTv: Bool = false
 
     private var toastTask: Task<Void, Never>?
     private var loopsStarted = false
@@ -52,8 +56,12 @@ final class PanelPilotStore {
         }
     }
 
+    var hubLinked: Bool {
+        LanRules.isPrivateHubUrl(hubUrl)
+    }
+
     var canControlHub: Bool {
-        mode == .demo || LanRules.isPrivateHubUrl(hubUrl)
+        mode == .demo || hubLinked
     }
 
     var canWrite: Bool {
@@ -107,8 +115,46 @@ final class PanelPilotStore {
             self.soundbar = SoundbarState()
             self.streamBox = StreamBoxState()
             self.roomHeat = RoomHeatState()
+            self.hubRoot = HubRootState()
         }
         let args = ProcessInfo.processInfo.arguments
+        func argVal(_ flag: String) -> String? {
+            guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
+            return args[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var seededLive = false
+        if let seedIp = argVal("--connect-tv-ip"), LanRules.isPrivateTvLanIp(seedIp) {
+            self.tvIp = seedIp
+            defaults.set(seedIp, forKey: "tv_ip")
+            defaults.set(false, forKey: "demo_mode")
+            seededLive = true
+        }
+        if let seedMac = argVal("--connect-tv-mac"), !seedMac.isEmpty {
+            self.tvMac = seedMac
+            defaults.set(seedMac, forKey: "tv_mac")
+        }
+        if let seedHub = argVal("--connect-hub-url"), LanRules.isPrivateHubUrl(seedHub) {
+            self.hubUrl = seedHub
+            defaults.set(seedHub, forKey: "hub_url")
+            self.enableSoundbar = true
+            self.enableStreamBox = true
+            defaults.set(true, forKey: "mod_soundbar")
+            defaults.set(true, forKey: "mod_streambox")
+            seededLive = true
+        }
+        if let seedHubTok = argVal("--connect-hub-token"), !seedHubTok.isEmpty {
+            self.hubToken = seedHubTok
+            defaults.set(seedHubTok, forKey: "hub_token")
+        }
+        if seededLive {
+            self.mode = .standby
+            self.telemetry = TelemetryState()
+            self.status = AvocStatus()
+            self.soundbar = SoundbarState()
+            self.streamBox = StreamBoxState()
+            self.roomHeat = RoomHeatState()
+            self.hubRoot = HubRootState()
+        }
         if let idx = args.firstIndex(of: "--demo-layout"), idx + 1 < args.count {
             self.layout = PanelLayout.fromKey(args[idx + 1])
             self.paletteOverrides = PaletteOverrides()
@@ -118,12 +164,13 @@ final class PanelPilotStore {
             self.soundbar = .demo
             self.streamBox = .demo
             self.roomHeat = .demo
+            self.hubRoot = .demo
             self.enableSoundbar = true
             self.enableStreamBox = true
             self.enableRoomHeat = false
         }
         startLoops()
-        if !demo && (!ip.isEmpty || ((enBar || enBox || enHeat) && !savedHubUrl.isEmpty)) {
+        if self.mode != .demo && (!self.tvIp.isEmpty || self.hubLinked) {
             Task { await refresh() }
         }
     }
@@ -149,7 +196,7 @@ final class PanelPilotStore {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
                 guard let self else { return }
-                if self.mode == .live && !self.tvIp.isEmpty && !self.busy && !self.wsPairing {
+                if self.mode == .live && (!self.tvIp.isEmpty || self.hubLinked) && !self.busy && !self.wsPairing && !self.wakingBridge && !self.acquiringRoot {
                     await self.refresh(silent: true)
                 }
             }
@@ -442,9 +489,15 @@ final class PanelPilotStore {
     }
 
     func boxSetBoost(_ mode: String) {
-        let lbl = mode == "off" ? "Box HDR Off" : (mode == "hlg" ? "Box HDR: HLG" : "Box HDR: PQ")
+        let lbl = mode == "off" ? "Box HDR: SDR (Auto)" : (mode == "hlg" ? "Box HDR: HLG → TV" : "Box HDR: PQ → TV")
         sendHubAct(device: "cube", action: "boost", value: mode, label: lbl) {
             self.streamBox.boostMode = mode
+        }
+        // Give the Box HDMI infoframe + TV HDR pipeline ~2.5s to lock, then refresh both TV & Hub status.
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard let self, self.mode != .demo else { return }
+            await self.refresh(silent: true)
         }
     }
 
@@ -457,10 +510,13 @@ final class PanelPilotStore {
             status = .demo
             soundbar = .demo
             streamBox = .demo
+            roomHeat = .demo
+            hubRoot = .demo
             flash("Demo mode active")
         } else {
             mode = .standby
-            if !tvIp.isEmpty { Task { await refresh() } }
+            hubRoot = HubRootState()
+            if !tvIp.isEmpty || hubLinked { Task { await refresh() } }
         }
     }
 
@@ -512,6 +568,12 @@ final class PanelPilotStore {
             flash("Standby (Demo)")
             return
         }
+        if wsToken.isEmpty && canControlHub {
+            sendHubAct(device: "tv", action: "key", value: "power", label: "Standby sent (Hub)") {
+                self.mode = .standby
+            }
+            return
+        }
         guard LanRules.isPrivateTvLanIp(tvIp) else {
             flash("Set your TV's LAN IP first")
             return
@@ -539,6 +601,10 @@ final class PanelPilotStore {
     func sendRemoteKey(_ keyCode: String, label: String? = nil) {
         if mode == .demo {
             flash("\(label ?? keyCode) (Demo)")
+            return
+        }
+        if wsToken.isEmpty && canControlHub, let hubKey = LanRules.hubKeyName(for: keyCode) {
+            sendHubAct(device: "tv", action: "key", value: hubKey, label: label ?? hubKey.uppercased()) {}
             return
         }
         guard LanRules.isPrivateTvLanIp(tvIp) else {
@@ -597,6 +663,14 @@ final class PanelPilotStore {
 
     func openTvDevMode(ipOverride: String? = nil) {
         guard !wsPairing else { return }
+        if mode == .demo {
+            flash("Dev Mode 1-2-3-4-5 sent (Demo)")
+            return
+        }
+        if wsToken.isEmpty && canControlHub {
+            sendHubAct(device: "tv", action: "macro", value: "dev_mode", label: "Sent 1-2-3-4-5 via Hub") {}
+            return
+        }
         let ip = (ipOverride?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? tvIp).trimmingCharacters(in: .whitespacesAndNewlines)
         guard LanRules.isPrivateTvLanIp(ip) else {
             flash(ip == "127.0.0.1" ? "Enter your TV's LAN IP (192.168.x.x), not 127.0.0.1" : "Enter your TV's private LAN IP first")
@@ -627,6 +701,15 @@ final class PanelPilotStore {
             flash("Input: \(src.uppercased())")
             return
         }
+        if let keyCode = LanRules.hdmiSourceKey(src), wsToken.isEmpty, canControlHub,
+           let hubKey = LanRules.hubKeyName(for: keyCode) {
+            sendHubAct(device: "tv", action: "key", value: hubKey, label: "Switched to \(src.uppercased())") {}
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                await self?.refresh(silent: true)
+            }
+            return
+        }
         if let keyCode = LanRules.hdmiSourceKey(src), !wsToken.isEmpty, LanRules.isPrivateTvLanIp(tvIp) {
             Task {
                 let (ok, newTok, err) = await client.ws.sendKeys(ip: tvIp, keys: [keyCode], wsToken: wsToken, delayMs: 0)
@@ -644,7 +727,18 @@ final class PanelPilotStore {
     }
 
     private func refreshStatusOnly() async {
-        guard mode == .live, !tvIp.isEmpty else { return }
+        guard mode == .live else { return }
+        if (health.app == "hub" || tvIp.isEmpty) && hubLinked {
+            let hs = await client.hubGet(baseUrl: hubUrl, token: hubToken, path: "/tv/status?refresh=1", timeoutSec: 10)
+            if hs.ok, let obj = (try? JSONSerialization.jsonObject(with: hs.data)) as? [String: Any],
+               ((obj["root"] as? Bool) == true || (obj["ok"] as? Bool) == true),
+               var decoded = try? JSONDecoder().decode(AvocStatus.self, from: hs.data) {
+                decoded.ok = true
+                status = decoded
+            }
+            return
+        }
+        guard !tvIp.isEmpty else { return }
         let r = await client.get(ip: tvIp, path: "/avoc/status?source=\(source)")
         if r.ok, let decoded = try? JSONDecoder().decode(AvocStatus.self, from: r.data) {
             status = decoded
@@ -656,30 +750,75 @@ final class PanelPilotStore {
             if !silent { flash("Demo telemetry refreshed") }
             return
         }
-        if (enableSoundbar || enableStreamBox || enableRoomHeat) && LanRules.isPrivateHubUrl(hubUrl) {
+        if (enableSoundbar || enableStreamBox || enableRoomHeat) && hubLinked {
             await refreshHub(silent: true)
         }
-        guard !tvIp.isEmpty else {
+        guard !tvIp.isEmpty || hubLinked else {
             if !silent { flash("Tap TV pill to set your TV IP") }
             return
         }
         if !silent { busy = true }
         let ip = tvIp
         let src = source
-        let devInfo: TvDeviceInfo? = (silent && !tvModel.isEmpty && !tvMac.isEmpty) ? nil : await client.getSamsungDeviceInfo(ip: ip)
-        let hReply = await client.get(ip: ip, path: "/health")
+        let devInfo: TvDeviceInfo? = (ip.isEmpty || (silent && !tvModel.isEmpty && !tvMac.isEmpty)) ? nil : await client.getSamsungDeviceInfo(ip: ip)
+        let hReply: ApiReply = ip.isEmpty ? ApiReply(code: 0, data: Data(), rawText: "", error: "No TV IP") : await client.get(ip: ip, path: "/health")
         if let mac = devInfo?.mac, tvMac.isEmpty {
             tvMac = mac
             defaults.set(mac, forKey: "tv_mac")
         }
         if let model = devInfo?.model { tvModel = model }
 
-        guard hReply.ok else {
+        let directOk = hReply.ok
+        var nextHubRoot = hubRoot
+        nextHubRoot.bridgeDirectOk = directOk
+
+        var hubStatus: AvocStatus? = nil
+        var hubTelem: TelemetryState? = nil
+        if hubLinked && (!directOk || enablePersonalRoot) {
+            async let hubStat = client.hubGet(baseUrl: hubUrl, token: hubToken, path: "/tv/status", timeoutSec: 8)
+            async let hubTel = client.hubGet(baseUrl: hubUrl, token: hubToken, path: "/tv/telemetry", timeoutSec: 6)
+            let (hs, ht) = await (hubStat, hubTel)
+            if hs.ok, let obj = (try? JSONSerialization.jsonObject(with: hs.data)) as? [String: Any] {
+                nextHubRoot = LanRules.parseHubRootStatus(obj, base: nextHubRoot)
+                if nextHubRoot.hubRootOk == true || (obj["ok"] as? Bool) == true {
+                    if var decoded = try? JSONDecoder().decode(AvocStatus.self, from: hs.data) {
+                        decoded.ok = true
+                        hubStatus = decoded
+                    }
+                }
+            } else if let err = hs.error {
+                nextHubRoot.hubChecked = true
+                nextHubRoot.hubError = err
+            }
+            if ht.ok, let obj = (try? JSONSerialization.jsonObject(with: ht.data)) as? [String: Any] {
+                let tOk = (obj["ok"] as? Bool) == true
+                let tAvail = (obj["available"] as? Bool) ?? tOk
+                nextHubRoot.hubTelemetryAvailable = tOk && tAvail
+                if let dm = obj["devMode"] as? Int {
+                    nextHubRoot.devModeEnabled = (dm == 1)
+                }
+                if tOk, let t = try? JSONDecoder().decode(TelemetryState.self, from: ht.data) {
+                    hubTelem = t
+                }
+            }
+        }
+        hubRoot = nextHubRoot
+
+        guard directOk else {
+            if hubStatus != nil || hubTelem != nil {
+                if let hs = hubStatus { status = hs }
+                if let ht = hubTelem { telemetry = ht }
+                mode = .live
+                tvPowerState = "on"
+                health = HealthState(ok: true, paired: true, pairingOpen: false, writesAllowed: true, tokenRequired: false, app: "hub")
+                busy = false
+                return
+            }
             mode = .standby
             tvPowerState = devInfo?.powerState ?? "standby"
             busy = false
             if !silent {
-                flash(devInfo != nil ? "\(devInfo?.model ?? ip): \(tvPowerState)" : "TV offline / standby (\(ip))")
+                flash(devInfo != nil ? "\(devInfo?.model ?? ip): \(tvPowerState)" : "TV offline / standby (\(ip.isEmpty ? "Hub" : ip))")
             }
             return
         }
@@ -694,14 +833,151 @@ final class PanelPilotStore {
         health = decodedHealth
         if tRes.ok, let t = try? JSONDecoder().decode(TelemetryState.self, from: tRes.data) {
             telemetry = t
+        } else if let ht = hubTelem {
+            telemetry = ht
         }
         if sRes.ok, let s = try? JSONDecoder().decode(AvocStatus.self, from: sRes.data) {
             status = s
+        } else if let hs = hubStatus {
+            status = hs
         }
         busy = false
 
         if autoPair && decodedHealth.tokenRequired != false && !decodedHealth.paired && decodedHealth.pairingOpen {
             await pairTv()
+        }
+    }
+
+    func refreshHubRoot(force: Bool = true) {
+        guard enablePersonalRoot else { return }
+        if mode == .demo {
+            flash("Bridge & Root live (Demo)")
+            return
+        }
+        guard hubLinked else {
+            flash("Link your AV Hub in Quick Setup first")
+            return
+        }
+        Task {
+            busy = true
+            let q = force ? "?refresh=1" : ""
+            async let hsTask = client.hubGet(baseUrl: hubUrl, token: hubToken, path: "/tv/status\(q)", timeoutSec: 20)
+            async let htTask = client.hubGet(baseUrl: hubUrl, token: hubToken, path: "/tv/telemetry\(q)", timeoutSec: 8)
+            let (hs, ht) = await (hsTask, htTask)
+            var nextRoot = hubRoot
+            if hs.ok, let obj = (try? JSONSerialization.jsonObject(with: hs.data)) as? [String: Any] {
+                nextRoot = LanRules.parseHubRootStatus(obj, base: nextRoot)
+                if nextRoot.hubRootOk == true, var decoded = try? JSONDecoder().decode(AvocStatus.self, from: hs.data) {
+                    decoded.ok = true
+                    status = decoded
+                }
+            } else {
+                nextRoot.hubChecked = true
+                nextRoot.hubError = hs.error
+            }
+            if ht.ok, let obj = (try? JSONSerialization.jsonObject(with: ht.data)) as? [String: Any] {
+                let tOk = (obj["ok"] as? Bool) == true
+                let tAvail = (obj["available"] as? Bool) ?? tOk
+                nextRoot.hubTelemetryAvailable = tOk && tAvail
+                if let dm = obj["devMode"] as? Int { nextRoot.devModeEnabled = (dm == 1) }
+                if tOk, let t = try? JSONDecoder().decode(TelemetryState.self, from: ht.data) {
+                    telemetry = t
+                }
+            }
+            hubRoot = nextRoot
+            busy = false
+            if !hs.ok {
+                flash(hs.error ?? "Hub status check failed")
+            } else if nextRoot.hubRootOk == true {
+                flash("Hub Root LIVE (\(nextRoot.hubTransport ?? "ok"))")
+            } else {
+                flash(nextRoot.hubError ?? "TV Root down — tap Reacquire Root")
+            }
+        }
+    }
+
+    func wakeBridge() {
+        guard enablePersonalRoot, !wakingBridge else { return }
+        if mode == .demo {
+            hubRoot = .demo
+            flash("Bridge :47812 awake (Demo)")
+            return
+        }
+        guard hubLinked else {
+            flash("Link your AV Hub in Quick Setup to wake :47812")
+            return
+        }
+        Task {
+            wakingBridge = true
+            toast = "Waking :47812 bridge via Hub..."
+            let r = await client.hubAct(baseUrl: hubUrl, token: hubToken, device: "tv", action: "wake_bridge", value: nil, timeoutSec: 35)
+            wakingBridge = false
+            if r.ok {
+                let obj = (try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any]
+                let already = (obj?["alreadyRunning"] as? Bool) == true
+                let healthy = (obj?["healthy"] as? Bool) == true
+                if already {
+                    flash("Bridge :47812 already running")
+                } else if healthy {
+                    flash("Bridge :47812 woken & healthy")
+                } else {
+                    flash("Bridge :47812 launch sent — checking...")
+                }
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                await refresh(silent: true)
+            } else {
+                flash(r.error ?? "Wake bridge failed")
+            }
+        }
+    }
+
+    func reacquireRoot() {
+        guard enablePersonalRoot, !acquiringRoot else { return }
+        if mode == .demo {
+            hubRoot = .demo
+            flash("TV Root acquired (Demo)")
+            return
+        }
+        guard hubLinked else {
+            flash("Link your AV Hub in Quick Setup to reacquire root")
+            return
+        }
+        Task {
+            acquiringRoot = true
+            toast = "Reacquiring TV root via Hub..."
+            let r = await client.hubAct(baseUrl: hubUrl, token: hubToken, device: "tv", action: "root", value: nil, timeoutSec: 95)
+            acquiringRoot = false
+            if r.ok {
+                flash("TV Root acquired")
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                await refresh(silent: true)
+            } else {
+                flash(r.error ?? "Root reacquire failed")
+            }
+        }
+    }
+
+    func coldRestartTv() {
+        guard enablePersonalRoot, !restartingTv else { return }
+        if mode == .demo {
+            flash("Cold restart sent (Demo)")
+            return
+        }
+        guard hubLinked else {
+            flash("Link your AV Hub in Quick Setup for Cold Restart")
+            return
+        }
+        Task {
+            restartingTv = true
+            toast = "Holding Power ~6s for cold TV reboot..."
+            let r = await client.hubAct(baseUrl: hubUrl, token: hubToken, device: "tv", action: "restart", value: nil, timeoutSec: 20)
+            restartingTv = false
+            if r.ok {
+                mode = .standby
+                flash("TV cold restart triggered")
+            } else {
+                flash(r.error ?? "Cold restart failed")
+            }
         }
     }
 
@@ -741,10 +1017,20 @@ final class PanelPilotStore {
         let prev = status
         optimistic(&status)
         Task {
-            let r = await client.setAvoc(ip: tvIp, token: token, method: method, args: args)
+            let useHub = (health.app == "hub" || tvIp.isEmpty) && hubLinked
+            let r: ApiReply
+            if useHub {
+                if let (act, val) = LanRules.hubAvocFallback(method: method, args: args, source: source) {
+                    r = await client.hubAct(baseUrl: hubUrl, token: hubToken, device: "tv", action: act, value: val, timeoutSec: 15)
+                } else {
+                    r = ApiReply(code: 0, data: Data(), rawText: "", error: "Control requires direct LAN :47812")
+                }
+            } else {
+                r = await client.setAvoc(ip: tvIp, token: token, method: method, args: args)
+            }
             if r.ok {
                 if let obj = (try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any],
-                   let ms = obj["elapsedMs"] as? Int {
+                   let ms = (obj["elapsedMs"] as? Int) ?? (obj["latencyMs"] as? Double).map({ Int($0) }) {
                     lastLatencyMs = ms
                     flash("\(label): \(optName) (\(ms)ms)")
                 } else {
@@ -768,7 +1054,14 @@ final class PanelPilotStore {
         }
         guard canWrite else { flash("Pair TV first"); return }
         Task {
-            let r = await client.setScreensaver(ip: tvIp, token: token, mode: work ? "work" : "default", minutes: work ? minutes : nil)
+            let r: ApiReply
+            if (health.app == "hub" || tvIp.isEmpty) && hubLinked {
+                var body: [String: Any] = ["mode": work ? "work" : "default"]
+                if work { body["minutes"] = minutes }
+                r = await client.hubAct(baseUrl: hubUrl, token: hubToken, device: "tv", action: "screensaver", value: body, timeoutSec: 10)
+            } else {
+                r = await client.setScreensaver(ip: tvIp, token: token, mode: work ? "work" : "default", minutes: work ? minutes : nil)
+            }
             if r.ok {
                 flash(work ? "Screensaver held \(minutes)m" : "Normal screensaver")
                 await refresh(silent: true)
@@ -836,11 +1129,23 @@ final class PanelPilotStore {
             flash("Dev IP → \(ip) (restart TV)")
             return
         }
-        guard canWrite else { flash("Pair TV first"); return }
+        guard canWrite || hubLinked else { flash("Pair TV or link AV Hub first"); return }
         Task {
-            let r = await client.setDevIp(ip: tvIp, token: token, devIp: ip)
+            let useHub = (health.app == "hub" || tvIp.isEmpty || !hubRoot.bridgeDirectOk) && hubLinked
+            let r: ApiReply
+            if useHub {
+                r = await client.hubAct(baseUrl: hubUrl, token: hubToken, device: "tv", action: "dev_ip", value: ["ip": ip], timeoutSec: 12)
+            } else {
+                let direct = await client.setDevIp(ip: tvIp, token: token, devIp: ip)
+                if !direct.ok && hubLinked {
+                    r = await client.hubAct(baseUrl: hubUrl, token: hubToken, device: "tv", action: "dev_ip", value: ["ip": ip], timeoutSec: 12)
+                } else {
+                    r = direct
+                }
+            }
             if r.ok {
-                flash("Dev IP saved (\(ip)) · restart TV")
+                telemetry.devIp = ip
+                flash("Dev IP saved (\(ip)) · cold restart TV")
                 await refresh(silent: true)
             } else {
                 flash(r.error ?? "Dev IP write failed")

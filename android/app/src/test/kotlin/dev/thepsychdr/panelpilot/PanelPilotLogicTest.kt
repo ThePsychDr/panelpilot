@@ -142,4 +142,57 @@ class PanelPilotLogicTest {
     assertTrue(box != null && box.awake && box.topApp == "Plex")
     assertTrue(heat != null && heat.isOn && heat.level == "cozy")
   }
+
+  @Test
+  fun hubKeyNameMapsAppsAndDigits() {
+    assertEquals("contents", LanRules.hubKeyName("KEY_CONTENTS"))
+    assertEquals("menu", LanRules.hubKeyName("KEY_MENU"))
+    assertEquals("tools", LanRules.hubKeyName("KEY_TOOLS"))
+    assertEquals("guide", LanRules.hubKeyName("KEY_GUIDE"))
+    assertEquals("caption", LanRules.hubKeyName("KEY_CAPTION"))
+    assertEquals("1", LanRules.hubKeyName("KEY_1"))
+    assertEquals("5", LanRules.hubKeyName("KEY_5"))
+  }
+
+  @Test
+  fun parseHubRootStatusAndAvocFallback() {
+    val liveJson = Json.parseToJsonElement(
+      """{"root":true,"transport":"tv_http","acquiredAt":"2026-12-11T09:06:16+00:00","latencyMs":89.01}"""
+    ).jsonObject
+    val live = LanRules.parseHubRootStatus(liveJson)
+    assertTrue(live.hubChecked)
+    assertEquals(true, live.hubRootOk)
+    assertEquals("tv_http", live.hubTransport)
+    assertEquals(89, live.hubLatencyMs)
+    assertTrue(live.bridgeLive)
+    assertNull(live.hubError)
+
+    val downJson = Json.parseToJsonElement(
+      """{"root":false,"error":"TV rebooted; tap Reacquire Root"}"""
+    ).jsonObject
+    val down = LanRules.parseHubRootStatus(downJson)
+    assertEquals(false, down.hubRootOk)
+    assertFalse(down.bridgeLive)
+    assertEquals("TV rebooted; tap Reacquire Root", down.hubError)
+
+    val peak = LanRules.hubAvocFallback("SetPeakBrightness", listOf(2, 0), "hdmi4")
+    assertNotNull(peak)
+    assertEquals("hdr_tune", peak!!.first)
+    assertTrue(peak.second.toString().contains("\"high\""))
+
+    val gm = LanRules.hubAvocFallback("SetGameMode", listOf(0, 1), "hdmi4")
+    assertNotNull(gm)
+    assertEquals("gameMode", gm!!.first)
+
+    val pm = LanRules.hubAvocFallback("SetPictureMode", listOf(655360, 0), "hdmi4")
+    assertNotNull(pm)
+    assertEquals("pictureMode", pm!!.first)
+    assertTrue(pm.second.toString().contains("FilmmakerMode"))
+  }
+
+  @Test
+  fun personalRootGateDisabledInPublicBuild() {
+    assertFalse(dev.thepsychdr.panelpilot.net.ENABLE_PERSONAL_ROOT)
+    assertTrue(dev.thepsychdr.panelpilot.net.DEV_MODE_IP_PRESETS.isEmpty())
+  }
 }

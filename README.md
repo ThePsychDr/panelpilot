@@ -24,6 +24,7 @@ Technical write-up on the `avocd` / `kdbus` side: [thepsychdr.com/s95b-kdbus/](h
 - **Smart Hub cleanup & Dev Mode IP:** Hide the home recommendation row and prune TV Plus or uninstalled web stubs while leaving HDMI inputs alone (saves a JSON backup first so you can restore it later), plus a Developer Mode IP switcher with read-back (and a restore-previous button in the web UI).
 - **Zero-install TV web UI (`<12 KB`):** Don't want to compile a phone app? Open `http://<tv-ip>:47812/` in any browser on your LAN (works with iPhone Add to Home Screen) for all HDR/Game Bar toggles, panel health, screensaver pause, and Smart Hub cleanup.
 - **Read-only compatibility probe:** `GET /probe` reports what your TV exposes and strips IP addresses, MAC addresses, and serial-looking strings before returning JSON.
+- **Experimental LG webOS branch:** `main` stays focused on Samsung Tizen; an isolated experimental LG webOS 23–26 (`wss://:3001`) LAN driver is maintained on the [`exp/lg-webos`](https://github.com/ThePsychDr/panelpilot/tree/exp/lg-webos) branch.
 
 ## Safety limits
 
@@ -37,20 +38,26 @@ Verified on **Samsung S95B (Tizen 6.5)**. The `.tpk` targets the Tizen 6.5 API s
 
 If you install the `.tpk` on an **S90C, S95C, S90D, S95D, or S95F**, open `http://<your-tv-ip>:47812/probe` in a browser on your LAN and open an issue with the JSON output. `/probe` is read-only and changes nothing on the TV.
 
-## Install
+## Install (Samsung Tizen TV)
 
-You build and sign the `.tpk` with your own Samsung developer certificate in Tizen Studio; mine is not needed or shipped.
+You build and sign the `.tpk` with your own Samsung developer certificate in Tizen Studio; mine is not needed or shipped. **Prerequisites:** `.NET 8 SDK`, Tizen Studio with **TV Extensions** and **Samsung Certificate Extension** installed.
 
 1. **Enable TV Developer Mode:** Open **Apps → Settings gear (App Settings)**, enter `12345`, toggle Developer Mode on, enter your PC's LAN IP (not the TV's IP), click OK, and cold-reboot the TV (hold Power on the physical remote ~5 seconds until the Samsung logo, or unplug/replug).
    - *SolarCell / no-numpad remote:* Samsung's virtual on-screen `123` picker often fails to open Developer Mode. Plug in any USB keyboard and type `12345` in **Apps → App Settings**, or use the Android/iOS app's **DEV MODE 12345** helper (pairs `:8002` once with a 30s Allow wait, saves the token, and sends `1-2-3-4-5`). Keep *Settings → General & Privacy → External Device Manager → Device Connection Manager → Access Notification* on **First Time Only** so Allow does not repeat.
-2. **Create a Samsung certificate profile** in Tizen Studio Certificate Manager for your TV's DUID, then connect with `sdb connect <tv-ip>`.
-3. **Build, re-sign, and install:**
+2. **Connect SDB & create a Samsung certificate:** Connect first so Tizen Studio Certificate Manager auto-detects your TV's DUID, then create a Samsung TV certificate profile:
+   ```bash
+   sdb connect <tv-ip>
+   sdb devices                    # note <tv-serial>, e.g. <tv-ip>:26101
+   ```
+3. **Build, re-sign, install, and start the service:** (`dotnet build` outputs under `tizen80/` while `src/tizen-manifest.xml` targets `api-version="6.5"` for S95B+ compatibility; `src/res/web/index.html.gz` is already prebuilt in the repo.)
    ```bash
    dotnet build src/Tizen/PanelPilot.Tizen.csproj -c Release
-   tizen package -t tpk -s <your-profile> -- src/Tizen/bin/Release/tizen80/dev.thepsychdr.panelpilot-1.0.0.tpk
-   tizen install -n dev.thepsychdr.panelpilot-1.0.0.tpk -t <tv-serial> -- src/Tizen/bin/Release/tizen80
+   tizen package -t tpk -s <your-profile> -- src/Tizen/bin/Release/tizen80/dev.thepsychdr.panelpilot-1.1.0.tpk
+   tizen install -n dev.thepsychdr.panelpilot-1.1.0.tpk -t <tv-serial> -- src/Tizen/bin/Release/tizen80
+   tizen run -p dev.thepsychdr.panelpilot -t <tv-serial>
    ```
-4. **Pair your phone:** Open `http://<tv-ip>:47812/` in a browser (or connect from the Android/iOS app) within 10 minutes of launch and tap **Pair this phone**.
+   - PanelPilot is a headless background service (`nodisplay="true"`), so **no icon appears in Samsung Apps**. Start it immediately with `tizen run` above (or `sdb shell app_launcher -s dev.thepsychdr.panelpilot`, or cold-reboot the TV for `on-boot="true"`).
+4. **Pair your phone:** Within 10 minutes of service launch, open `http://<tv-ip>:47812/` in a browser and tap **Pair this phone**, or open the Android/iOS app → tap the top-right **`Demo · IP`** pill → switch **Demo Mode** off (pick **TV Only** unless you run an optional LAN AV Hub) → enter TV LAN IP (+ MAC for Wake-on-LAN) → tap **Connect** / **Pair**.
 
 ## Pairing
 
@@ -72,30 +79,31 @@ For 10 minutes after the service starts, the first device to tap **Pair this pho
 ## Build and test
 
 ```bash
-python3 tools/build_web.py            # embeds web/ into src/Tizen/EmbeddedWeb.cs (<12 KB gzipped)
+python3 tools/build_web.py            # optional: rebuilds prebuilt src/res/web/index.html.gz (<12 KB gzipped) after editing web/
 python3 tests/test_security.py        # HTTP/LAN security and allowlist suite against a mock TV backend
 ```
 
 ### Android app (`android/`)
 
-Kotlin + Jetpack Compose (Android SDK 34–37):
+Kotlin + Jetpack Compose. **Prerequisites:** **JDK 17**, **Android SDK Platform 37** (`compileSdk = 37`), phone running **Android 14+** (`minSdk = 34`):
 
 ```bash
 cd android
 ./gradlew testDebugUnitTest assembleDebug
-# Debug APK: android/app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 # (assembleRelease builds an unsigned APK; sign it with your own keystore if you want a release build.)
 ```
 
 ### iOS app (`ios/`)
 
-SwiftUI (iOS 18+, XcodeGen, no third-party dependencies). You can sideload with a free Apple ID in Xcode (7-day re-sign) or skip Xcode and use the TV's built-in web UI via Safari's Add to Home Screen:
+SwiftUI (zero third-party dependencies). **Prerequisites:** **Xcode** on macOS, `brew install xcodegen`, iPhone running **iOS 18+** with **Developer Mode** enabled (*Settings → Privacy & Security → Developer Mode*). You can sideload with a free Apple ID (7-day re-sign) or skip Xcode on Samsung and use the TV's built-in web UI via Safari's Add to Home Screen:
 
 ```bash
 cd ios
 xcodegen generate
 open PanelPilot.xcodeproj
-# Select your Apple Development team in Signing & Capabilities, then build & run on your iPhone.
+# In Signing & Capabilities: select your Apple Development team, change Bundle Identifier
+# from dev.thepsychdr.panelpilot to your own unique reverse-DNS ID, then build & run on iPhone.
 ```
 
 ## Layout

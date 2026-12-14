@@ -1,5 +1,55 @@
 import Foundation
 
+/// Compile-time gate for optional hub-managed bridge controls and Dev Mode IP presets.
+/// Public builds keep this `false` so no personal host presets or root controls are exposed.
+let enablePersonalRoot = false
+
+struct DevIpPreset: Identifiable, Sendable {
+    var id: String { ip }
+    let label: String
+    let shortLabel: String
+    let ip: String
+}
+
+let devModeIpPresets: [DevIpPreset] = []
+
+struct HubRootState: Sendable {
+    var bridgeDirectOk: Bool = false
+    var hubChecked: Bool = false
+    var hubRootOk: Bool? = nil
+    var hubTransport: String? = nil
+    var hubAcquiredAt: String? = nil
+    var hubLatencyMs: Int? = nil
+    var hubError: String? = nil
+    var hubTelemetryAvailable: Bool = false
+    var devModeEnabled: Bool? = nil
+
+    var bridgeLive: Bool {
+        bridgeDirectOk || hubTransport == "tv_http" || hubTelemetryAvailable
+    }
+
+    func summaryBadge(hubLinked: Bool, isDemo: Bool) -> String {
+        if isDemo { return "BRIDGE + ROOT (DEMO)" }
+        if bridgeDirectOk && hubRootOk == true { return "DIRECT :47812 · ROOT LIVE" }
+        if bridgeDirectOk { return "DIRECT :47812 LIVE" }
+        if hubRootOk == true && hubTransport == "tv_http" { return "HUB :47812 · ROOT LIVE" }
+        if hubRootOk == true { return "HUB ROOT (\(hubTransport ?? "SSH"))" }
+        if hubRootOk == false { return "ROOT DOWN" }
+        if hubLinked { return "HUB LINKED" }
+        return "BRIDGE OFFLINE"
+    }
+
+    static let demo = HubRootState(
+        bridgeDirectOk: true,
+        hubChecked: true,
+        hubRootOk: true,
+        hubTransport: "tv_http",
+        hubLatencyMs: 18,
+        hubTelemetryAvailable: true,
+        devModeEnabled: true
+    )
+}
+
 enum ConnMode: String, Sendable {
     case demo, live, standby
 }
@@ -194,6 +244,68 @@ struct TelemetryState: Codable, Sendable {
     var screensaverWorkRemainingSec: Int? = nil
     var devIp: String? = nil
 
+    init(
+        ok: Bool = false,
+        panelHours: Double? = nil,
+        longCompHoursSince: Double? = nil,
+        shortCompMinSince: Int? = nil,
+        longComps: Int? = nil,
+        shortComps: Int? = nil,
+        shortCompPass: Bool? = nil,
+        longCompPass: Bool? = nil,
+        pmicErrors: Int? = nil,
+        micomErrors: Int? = nil,
+        screensaverCount: Int? = nil,
+        socTempC: Double? = nil,
+        cpuPct: Double? = nil,
+        ramUsedMiB: Int? = nil,
+        ramTotalMiB: Int? = nil,
+        screensaverMode: String? = nil,
+        screensaverWorkRemainingSec: Int? = nil,
+        devIp: String? = nil
+    ) {
+        self.ok = ok
+        self.panelHours = panelHours
+        self.longCompHoursSince = longCompHoursSince
+        self.shortCompMinSince = shortCompMinSince
+        self.longComps = longComps
+        self.shortComps = shortComps
+        self.shortCompPass = shortCompPass
+        self.longCompPass = longCompPass
+        self.pmicErrors = pmicErrors
+        self.micomErrors = micomErrors
+        self.screensaverCount = screensaverCount
+        self.socTempC = socTempC
+        self.cpuPct = cpuPct
+        self.ramUsedMiB = ramUsedMiB
+        self.ramTotalMiB = ramTotalMiB
+        self.screensaverMode = screensaverMode
+        self.screensaverWorkRemainingSec = screensaverWorkRemainingSec
+        self.devIp = devIp
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = (try? c.decodeIfPresent(Bool.self, forKey: .ok)) ?? false
+        panelHours = try? c.decodeIfPresent(Double.self, forKey: .panelHours)
+        longCompHoursSince = try? c.decodeIfPresent(Double.self, forKey: .longCompHoursSince)
+        shortCompMinSince = try? c.decodeIfPresent(Int.self, forKey: .shortCompMinSince)
+        longComps = try? c.decodeIfPresent(Int.self, forKey: .longComps)
+        shortComps = try? c.decodeIfPresent(Int.self, forKey: .shortComps)
+        shortCompPass = try? c.decodeIfPresent(Bool.self, forKey: .shortCompPass)
+        longCompPass = try? c.decodeIfPresent(Bool.self, forKey: .longCompPass)
+        pmicErrors = try? c.decodeIfPresent(Int.self, forKey: .pmicErrors)
+        micomErrors = try? c.decodeIfPresent(Int.self, forKey: .micomErrors)
+        screensaverCount = try? c.decodeIfPresent(Int.self, forKey: .screensaverCount)
+        socTempC = try? c.decodeIfPresent(Double.self, forKey: .socTempC)
+        cpuPct = try? c.decodeIfPresent(Double.self, forKey: .cpuPct)
+        ramUsedMiB = try? c.decodeIfPresent(Int.self, forKey: .ramUsedMiB)
+        ramTotalMiB = try? c.decodeIfPresent(Int.self, forKey: .ramTotalMiB)
+        screensaverMode = try? c.decodeIfPresent(String.self, forKey: .screensaverMode)
+        screensaverWorkRemainingSec = try? c.decodeIfPresent(Int.self, forKey: .screensaverWorkRemainingSec)
+        devIp = try? c.decodeIfPresent(String.self, forKey: .devIp)
+    }
+
     static let demo = TelemetryState(
         ok: true,
         panelHours: 4218.0,
@@ -246,6 +358,101 @@ struct AvocStatus: Codable, Sendable {
     var autoMotionPlus: Int? = nil
     var smcOnOff: Int? = nil
     var filmmakerAuto: Int? = nil
+
+    init(
+        ok: Bool = false,
+        source: String? = nil,
+        pictureModeName: String? = nil,
+        hdmiDeviceType: Int? = nil,
+        hdmiDeviceTypeName: String? = nil,
+        pcMode: Int? = nil,
+        uhdColorMode: Int? = nil,
+        gameMode: Int? = nil,
+        realGameMode: Int? = nil,
+        lowInputLag: Int? = nil,
+        hdrStatus: Int? = nil,
+        hdrType: Int? = nil,
+        hdr10PlusMode: Int? = nil,
+        hdr10PlusGaming: Int? = nil,
+        hgigMode: Int? = nil,
+        hdmiBlackLevel: Int? = nil,
+        peakBrightness: Int? = nil,
+        pictureMode: Int? = nil,
+        brightness: Int? = nil,
+        contrast: Int? = nil,
+        gamma: Int? = nil,
+        sharpness: Int? = nil,
+        colorSpace: Int? = nil,
+        colorTone: Int? = nil,
+        dynamicContrast: Int? = nil,
+        dynamicBlackEq: Int? = nil,
+        autoMotionPlus: Int? = nil,
+        smcOnOff: Int? = nil,
+        filmmakerAuto: Int? = nil
+    ) {
+        self.ok = ok
+        self.source = source
+        self.pictureModeName = pictureModeName
+        self.hdmiDeviceType = hdmiDeviceType
+        self.hdmiDeviceTypeName = hdmiDeviceTypeName
+        self.pcMode = pcMode
+        self.uhdColorMode = uhdColorMode
+        self.gameMode = gameMode
+        self.realGameMode = realGameMode
+        self.lowInputLag = lowInputLag
+        self.hdrStatus = hdrStatus
+        self.hdrType = hdrType
+        self.hdr10PlusMode = hdr10PlusMode
+        self.hdr10PlusGaming = hdr10PlusGaming
+        self.hgigMode = hgigMode
+        self.hdmiBlackLevel = hdmiBlackLevel
+        self.peakBrightness = peakBrightness
+        self.pictureMode = pictureMode
+        self.brightness = brightness
+        self.contrast = contrast
+        self.gamma = gamma
+        self.sharpness = sharpness
+        self.colorSpace = colorSpace
+        self.colorTone = colorTone
+        self.dynamicContrast = dynamicContrast
+        self.dynamicBlackEq = dynamicBlackEq
+        self.autoMotionPlus = autoMotionPlus
+        self.smcOnOff = smcOnOff
+        self.filmmakerAuto = filmmakerAuto
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = (try? c.decodeIfPresent(Bool.self, forKey: .ok)) ?? false
+        source = try? c.decodeIfPresent(String.self, forKey: .source)
+        pictureModeName = try? c.decodeIfPresent(String.self, forKey: .pictureModeName)
+        hdmiDeviceType = try? c.decodeIfPresent(Int.self, forKey: .hdmiDeviceType)
+        hdmiDeviceTypeName = try? c.decodeIfPresent(String.self, forKey: .hdmiDeviceTypeName)
+        pcMode = try? c.decodeIfPresent(Int.self, forKey: .pcMode)
+        uhdColorMode = try? c.decodeIfPresent(Int.self, forKey: .uhdColorMode)
+        gameMode = try? c.decodeIfPresent(Int.self, forKey: .gameMode)
+        realGameMode = try? c.decodeIfPresent(Int.self, forKey: .realGameMode)
+        lowInputLag = try? c.decodeIfPresent(Int.self, forKey: .lowInputLag)
+        hdrStatus = try? c.decodeIfPresent(Int.self, forKey: .hdrStatus)
+        hdrType = try? c.decodeIfPresent(Int.self, forKey: .hdrType)
+        hdr10PlusMode = try? c.decodeIfPresent(Int.self, forKey: .hdr10PlusMode)
+        hdr10PlusGaming = try? c.decodeIfPresent(Int.self, forKey: .hdr10PlusGaming)
+        hgigMode = try? c.decodeIfPresent(Int.self, forKey: .hgigMode)
+        hdmiBlackLevel = try? c.decodeIfPresent(Int.self, forKey: .hdmiBlackLevel)
+        peakBrightness = try? c.decodeIfPresent(Int.self, forKey: .peakBrightness)
+        pictureMode = try? c.decodeIfPresent(Int.self, forKey: .pictureMode)
+        brightness = try? c.decodeIfPresent(Int.self, forKey: .brightness)
+        contrast = try? c.decodeIfPresent(Int.self, forKey: .contrast)
+        gamma = try? c.decodeIfPresent(Int.self, forKey: .gamma)
+        sharpness = try? c.decodeIfPresent(Int.self, forKey: .sharpness)
+        colorSpace = try? c.decodeIfPresent(Int.self, forKey: .colorSpace)
+        colorTone = try? c.decodeIfPresent(Int.self, forKey: .colorTone)
+        dynamicContrast = try? c.decodeIfPresent(Int.self, forKey: .dynamicContrast)
+        dynamicBlackEq = try? c.decodeIfPresent(Int.self, forKey: .dynamicBlackEq)
+        autoMotionPlus = try? c.decodeIfPresent(Int.self, forKey: .autoMotionPlus)
+        smcOnOff = try? c.decodeIfPresent(Int.self, forKey: .smcOnOff)
+        filmmakerAuto = try? c.decodeIfPresent(Int.self, forKey: .filmmakerAuto)
+    }
 
     var hdrLabel: String {
         if hdrStatus == 0 && (hdrType == nil || hdrType == 0) { return "SDR" }
@@ -416,8 +623,31 @@ struct StreamBoxState: Sendable {
     var mediaTitle: String = ""
     var hdrMode: String = ""
     var boostMode: String = "off"
+    var boostState: String = ""
+    var dynamicRange: String = ""
     var pcmfxInstalled: Bool = false
     var pcmfxEnabled: Bool = false
+
+    func hdrHandshakeSummary(tvHdrLabel: String, tvOk: Bool, hubConnected: Bool) -> String {
+        if !hubConnected { return "Link Hub in Connect to switch Box HDR" }
+        if !ok { return "Box offline · TV sees \(tvOk ? tvHdrLabel : "Standby")" }
+        let tvSide = tvOk ? tvHdrLabel : "Standby"
+        let bState = boostState.lowercased()
+        let bMode = boostMode.lowercased()
+        if bState == "real-hdr" {
+            return "Box: Real HDR (auto) → TV: \(tvSide)"
+        }
+        if !dynamicRange.isEmpty && dynamicRange.lowercased() != "adaptive" && bMode == "off" {
+            return "Box Range is \(dynamicRange.capitalized) (needs Adaptive for HLG/PQ) · TV: \(tvSide)"
+        }
+        let boxSide: String
+        switch bMode {
+        case "hdr": boxSide = "PQ flag"
+        case "hlg": boxSide = "HLG flag"
+        default: boxSide = hdrMode.uppercased().contains("HDR") ? "Auto HDR" : "SDR (auto)"
+        }
+        return "Box: \(boxSide) → TV: \(tvSide)"
+    }
 
     static let demo = StreamBoxState(
         ok: true,
@@ -428,6 +658,8 @@ struct StreamBoxState: Sendable {
         mediaTitle: "Cinema Stream",
         hdrMode: "HDR10",
         boostMode: "off",
+        boostState: "",
+        dynamicRange: "adaptive",
         pcmfxInstalled: true,
         pcmfxEnabled: false
     )
@@ -511,6 +743,8 @@ enum LanRules {
             let boost = c["boost"] as? [String: Any]
             let boostRunning = (boost?["running"] as? Bool) ?? false
             let boostRaw = ((boost?["mode"] as? String) ?? "off").lowercased()
+            let boostState = ((boost?["state"] as? String) ?? "").lowercased()
+            let dynRange = ((c["dynamicRange"] as? String) ?? "").lowercased()
             parsedBox = StreamBoxState(
                 ok: (c["ok"] as? Bool) ?? false,
                 name: (c["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? (c["name"] as! String) : "Streaming Box",
@@ -520,6 +754,8 @@ enum LanRules {
                 mediaTitle: (media?["title"] as? String) ?? "",
                 hdrMode: (hdmi?["hdr"] as? String) ?? "",
                 boostMode: boostRunning ? boostRaw : "off",
+                boostState: boostRunning ? boostState : "",
+                dynamicRange: dynRange,
                 pcmfxInstalled: (pcm?["installed"] as? Bool) ?? false,
                 pcmfxEnabled: (pcm?["enabled"] as? Bool) ?? false
             )
@@ -528,7 +764,14 @@ enum LanRules {
         if let h = root["heat"] as? [String: Any] {
             let mode = ((h["mode"] as? String) ?? "off").lowercased()
             let level = ((h["level"] as? String) ?? "cozy").lowercased()
-            let warming = (h["warming"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let warming: String
+            if let s = h["warming"] as? String {
+                warming = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if let arr = h["warming"] as? [String] {
+                warming = arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " · ")
+            } else {
+                warming = ""
+            }
             parsedHeat = RoomHeatState(
                 ok: (h["ok"] as? Bool) ?? (h["running"] as? Bool) ?? false,
                 mode: mode,
@@ -577,6 +820,128 @@ enum LanRules {
         case "hdmi3": return "KEY_HDMI3"
         case "hdmi4": return "KEY_HDMI4"
         default: return nil
+        }
+    }
+
+    static func hubKeyName(for samsungKey: String) -> String? {
+        switch samsungKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "KEY_POWER": return "power"
+        case "KEY_HOME": return "home"
+        case "KEY_RETURN": return "back"
+        case "KEY_EXIT": return "exit"
+        case "KEY_UP": return "up"
+        case "KEY_DOWN": return "down"
+        case "KEY_LEFT": return "left"
+        case "KEY_RIGHT": return "right"
+        case "KEY_ENTER": return "enter"
+        case "KEY_MENU": return "menu"
+        case "KEY_CONTENTS": return "contents"
+        case "KEY_SOURCE": return "source"
+        case "KEY_HDMI1": return "hdmi1"
+        case "KEY_HDMI2": return "hdmi2"
+        case "KEY_HDMI3": return "hdmi3"
+        case "KEY_HDMI4": return "hdmi4"
+        case "KEY_VOLUP": return "vol_up"
+        case "KEY_VOLDOWN": return "vol_down"
+        case "KEY_MUTE": return "mute"
+        case "KEY_PLAY": return "play"
+        case "KEY_PAUSE": return "pause"
+        case "KEY_STOP": return "stop"
+        case "KEY_FF": return "ff"
+        case "KEY_REWIND": return "rewind"
+        case "KEY_INFO": return "info"
+        case "KEY_TOOLS": return "tools"
+        case "KEY_GUIDE": return "guide"
+        case "KEY_CAPTION": return "caption"
+        case "KEY_0": return "0"
+        case "KEY_1": return "1"
+        case "KEY_2": return "2"
+        case "KEY_3": return "3"
+        case "KEY_4": return "4"
+        case "KEY_5": return "5"
+        case "KEY_6": return "6"
+        case "KEY_7": return "7"
+        case "KEY_8": return "8"
+        case "KEY_9": return "9"
+        default: return nil
+        }
+    }
+
+    static func parseHubRootStatus(_ obj: [String: Any], base: HubRootState = HubRootState()) -> HubRootState {
+        let rootOk = obj["root"] as? Bool
+        let transport = (obj["transport"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let acquiredAt = (obj["acquiredAt"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let err = (obj["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let latMs: Int?
+        if let d = obj["latencyMs"] as? Double {
+            latMs = Int(d)
+        } else if let i = obj["latencyMs"] as? Int {
+            latMs = i
+        } else {
+            latMs = nil
+        }
+        var next = base
+        next.hubChecked = true
+        next.hubRootOk = rootOk
+        next.hubTransport = transport
+        next.hubAcquiredAt = acquiredAt
+        next.hubLatencyMs = latMs
+        next.hubError = (rootOk == true) ? nil : err
+        return next
+    }
+
+    static func hubAvocFallback(method: String, args: [Int], source: String) -> (String, Any)? {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let src = trimmed.isEmpty ? "hdmi4" : trimmed
+        switch method {
+        case "SetGameMode":
+            guard args.count > 1 else { return nil }
+            return ("gameMode", ["mode": args[1], "source": src])
+        case "SetPeakBrightness":
+            guard let first = args.first else { return nil }
+            let name: String
+            switch first {
+            case 0: name = "off"
+            case 1: name = "medium"
+            case 2: name = "high"
+            default: return nil
+            }
+            return ("hdr_tune", ["source": src, "peak": name])
+        case "SetHgigMode":
+            guard args.count > 1, (0...1).contains(args[1]) else { return nil }
+            return ("hdr_tune", ["source": src, "hgig": args[1]])
+        case "SetHdr10PlusGaming":
+            guard let first = args.first else { return nil }
+            let name: String
+            switch first {
+            case 0: name = "off"
+            case 1: name = "basic"
+            case 2: name = "advanced"
+            default: return nil
+            }
+            return ("hdr_tune", ["source": src, "hdr10PlusGaming": name])
+        case "SetHdmiBlackLevel":
+            guard let first = args.first else { return nil }
+            let name: String
+            switch first {
+            case 0: name = "normal"
+            case 1: name = "low"
+            case 2: name = "auto"
+            default: return nil
+            }
+            return ("hdr_tune", ["source": src, "hdmiBlackLevel": name])
+        case "SetPictureMode":
+            guard let first = args.first else { return nil }
+            switch first {
+            case 65547: return ("gameMode", ["mode": 1, "source": src])
+            case 65538: return ("pictureMode", "Movie")
+            case 655360, 655361: return ("pictureMode", "FilmmakerMode")
+            case 65537: return ("pictureMode", "Standard")
+            case 65542: return ("pictureMode", "Dynamic")
+            default: return nil
+            }
+        default:
+            return nil
         }
     }
 

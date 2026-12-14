@@ -119,7 +119,7 @@ actor SamsungWsManager {
             let warm = task != nil &&
                 activeIp == cleanIp &&
                 Date().timeIntervalSince(lastUsed) < idleTimeout &&
-                (normTok == nil || activeToken == normTok || activeToken != nil)
+                (normTok == nil || activeToken == normTok)
 
             let ws: URLSessionWebSocketTask
             if warm, let existing = task {
@@ -136,7 +136,20 @@ actor SamsungWsManager {
 
             var failed = false
             for (idx, key) in keys.enumerated() {
-                let payload = "{\"method\":\"ms.remote.control\",\"params\":{\"Cmd\":\"Click\",\"DataOfCmd\":\"\(key)\",\"Option\":\"false\",\"TypeOfRemote\":\"SendRemoteKey\"}}"
+                let cmdObj: [String: Any] = [
+                    "method": "ms.remote.control",
+                    "params": [
+                        "Cmd": "Click",
+                        "DataOfCmd": key,
+                        "Option": "false",
+                        "TypeOfRemote": "SendRemoteKey",
+                    ],
+                ]
+                guard let jsonData = try? JSONSerialization.data(withJSONObject: cmdObj),
+                      let payload = String(data: jsonData, encoding: .utf8) else {
+                    failed = true
+                    break
+                }
                 do {
                     try await ws.send(.string(payload))
                     lastUsed = Date()
@@ -173,6 +186,7 @@ private func withTimeout<T: Sendable>(seconds: Double, operation: @escaping @Sen
 
 final class PanelPilotClient: Sendable {
     private let http: URLSession
+    private let longHttp: URLSession
     let ws = SamsungWsManager()
 
     init() {
@@ -180,6 +194,11 @@ final class PanelPilotClient: Sendable {
         cfg.timeoutIntervalForRequest = 4
         cfg.timeoutIntervalForResource = 6
         self.http = URLSession(configuration: cfg)
+
+        let longCfg = URLSessionConfiguration.ephemeral
+        longCfg.timeoutIntervalForRequest = 100
+        longCfg.timeoutIntervalForResource = 120
+        self.longHttp = URLSession(configuration: longCfg)
     }
 
     func get(ip: String, path: String, token: String? = nil) async -> ApiReply {
@@ -227,30 +246,37 @@ final class PanelPilotClient: Sendable {
         return await post(ip: ip, path: "/system/smarthub", body: body, token: token)
     }
 
-    func hubGetState(baseUrl: String, token: String) async -> ApiReply {
+    func hubGet(baseUrl: String, token: String, path: String, timeoutSec: TimeInterval? = nil) async -> ApiReply {
         let clean = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard LanRules.isPrivateHubUrl(clean), let url = URL(string: "\(clean)/state") else {
+        let p = path.hasPrefix("/") ? path : "/\(path)"
+        guard LanRules.isPrivateHubUrl(clean), let url = URL(string: "\(clean)\(p)") else {
             return ApiReply(code: 0, data: Data(), rawText: "", error: "Private LAN/Tailscale hub URL required")
         }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
+        if let timeoutSec { req.timeoutInterval = timeoutSec }
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        return await exec(req)
+        return await exec(req, useLongSession: timeoutSec != nil)
     }
 
-    func hubAct(baseUrl: String, token: String, device: String, action: String, value: Any? = nil) async -> ApiReply {
+    func hubGetState(baseUrl: String, token: String) async -> ApiReply {
+        await hubGet(baseUrl: baseUrl, token: token, path: "/state")
+    }
+
+    func hubAct(baseUrl: String, token: String, device: String, action: String, value: Any? = nil, timeoutSec: TimeInterval? = nil) async -> ApiReply {
         let clean = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard LanRules.isPrivateHubUrl(clean), let url = URL(string: "\(clean)/act") else {
             return ApiReply(code: 0, data: Data(), rawText: "", error: "Private LAN/Tailscale hub URL required")
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        if let timeoutSec { req.timeoutInterval = timeoutSec }
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         var body: [String: Any] = ["device": device, "action": action]
         if let value { body["value"] = value } else { body["value"] = NSNull() }
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        return await exec(req)
+        return await exec(req, useLongSession: timeoutSec != nil)
     }
 
     func getSamsungDeviceInfo(ip: String) async -> TvDeviceInfo? {
@@ -316,9 +342,10 @@ final class PanelPilotClient: Sendable {
         return sentAny
     }
 
-    private func exec(_ req: URLRequest) async -> ApiReply {
+    private func exec(_ req: URLRequest, useLongSession: Bool = false) async -> ApiReply {
         do {
-            let (data, resp) = try await http.data(for: req)
+            let sessionToUse = useLongSession ? longHttp : http
+            let (data, resp) = try await sessionToUse.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             let text = String(data: data, encoding: .utf8) ?? ""
             var err: String? = nil

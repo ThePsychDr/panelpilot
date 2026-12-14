@@ -93,6 +93,49 @@ private struct TabContainer<Content: View>: View {
             }
         }
     }
+
+    private var roomBridgeRootCard: some View {
+        let hr = store.hubRoot
+        let isDemo = store.mode == .demo
+        let rootOk = isDemo || hr.hubRootOk == true
+        let bridgeOk = isDemo || hr.bridgeLive
+        let badge = hr.summaryBadge(hubLinked: store.hubLinked, isDemo: isDemo)
+        let badgeColor: Color = (rootOk && bridgeOk) ? theme.green : ((bridgeOk || rootOk) ? theme.accentSecondary : theme.red)
+
+        return PanelCard(
+            theme: theme,
+            title: "Bridge & Root (:47812)",
+            icon: "bolt.shield.fill",
+            accentOverride: badgeColor,
+            trailing: badge,
+            trailingColor: badgeColor
+        ) {
+            HStack(spacing: 6) {
+                PillKey(
+                    theme: theme,
+                    title: store.wakingBridge ? "Waking..." : "Wake :47812",
+                    active: !bridgeOk && store.canControlHub && !store.wakingBridge,
+                    enabled: store.canControlHub && !store.wakingBridge,
+                    compact: true,
+                    accentOverride: bridgeOk ? theme.green : theme.accentSecondary
+                ) {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    store.wakeBridge()
+                }
+                PillKey(
+                    theme: theme,
+                    title: store.acquiringRoot ? "Rooting..." : "Re-Root TV",
+                    active: hr.hubRootOk == false && store.canControlHub && !store.acquiringRoot,
+                    enabled: store.canControlHub && !store.acquiringRoot,
+                    compact: true,
+                    accentOverride: rootOk ? theme.accent : theme.red
+                ) {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    store.reacquireRoot()
+                }
+            }
+        }
+    }
 }
 
 private struct TopHeaderBar: View {
@@ -230,6 +273,11 @@ struct RoomDeckView: View {
             // 5. TV Quick Card (sky blue accent, HDMI 1-4 + quick Picture/Game/HDR strip)
             roomTvCard
 
+            // 5a. Personal AVOC Bridge & Root Quick Controls (stripped when enablePersonalRoot = false)
+            if enablePersonalRoot {
+                roomBridgeRootCard
+            }
+
             // 5b. Modular Room Heat Card (off by default for public/TV-only; toggleable in Quick Setup)
             if store.enableRoomHeat {
                 roomHeatCard
@@ -252,19 +300,45 @@ struct RoomDeckView: View {
         return PanelCard(
             theme: theme,
             title: "HDR & Modes",
-            subtitle: store.enableStreamBox ? "Samsung TV HDR · Streaming Box HDR" : "Samsung TV HDR & Peak Controls",
+            subtitle: store.enableStreamBox ? c.hdrHandshakeSummary(tvHdrLabel: s.hdrLabel, tvOk: s.ok, hubConnected: store.canControlHub) : "Samsung TV HDR & Peak Controls",
             icon: "sun.max.fill",
             accentOverride: theme.accentSecondary,
             trailing: s.ok ? s.hdrLabel : "STBY",
             trailingColor: s.isHdrActive ? theme.accentSecondary : theme.green
         ) {
             VStack(spacing: 6) {
-                // Samsung TV HDR10+ Gaming & HGiG
+                // Streaming Box HDR Output Flag (Box sets HDMI flag -> Samsung TV switches automatically)
+                if store.enableStreamBox {
+                    HStack(spacing: 5) {
+                        Text("BOX HDR")
+                            .font(theme.titleFont(9.5, weight: .bold))
+                            .foregroundStyle(theme.boxAccent)
+                            .frame(width: 52, alignment: .leading)
+                        ForEach([("SDR", "off"), ("HLG", "hlg"), ("PQ", "hdr")], id: \.1) { name, m in
+                            PillKey(theme: theme, title: name, active: c.boostMode == m, enabled: store.canControlHub, compact: true, accentOverride: theme.boxAccent) {
+                                store.boxSetBoost(m)
+                            }
+                        }
+                    }
+                }
+                // Samsung TV Peak Brightness
                 HStack(spacing: 5) {
-                    Text("TV HDR")
-                        .font(theme.titleFont(10, weight: .bold))
+                    Text("TV PEAK")
+                        .font(theme.titleFont(9.5, weight: .bold))
                         .foregroundStyle(theme.accent)
-                        .frame(width: 44, alignment: .leading)
+                        .frame(width: 52, alignment: .leading)
+                    ForEach([("Off", 0), ("Med", 1), ("High", 2)], id: \.1) { name, v in
+                        PillKey(theme: theme, title: name, active: s.peakBrightness == v, enabled: store.canWrite, compact: true, accentOverride: theme.accent) {
+                            store.setAvoc(label: "Peak Brightness", optName: name, method: "SetPeakBrightness", args: [v, 0]) { $0.peakBrightness = v }
+                        }
+                    }
+                }
+                // Samsung TV Game Mode HDR10+ Gaming & HGiG
+                HStack(spacing: 5) {
+                    Text("GAME")
+                        .font(theme.titleFont(9.5, weight: .bold))
+                        .foregroundStyle(theme.accent)
+                        .frame(width: 52, alignment: .leading)
                     ForEach([("Off", 0), ("Basic", 1), ("Adv", 2)], id: \.1) { name, v in
                         PillKey(theme: theme, title: name, active: s.hdr10PlusGaming == v, enabled: store.canWrite, compact: true, accentOverride: theme.accent) {
                             store.setAvoc(label: "HDR10+ Gaming", optName: name, method: "SetHdr10PlusGaming", args: [v]) { $0.hdr10PlusGaming = v }
@@ -273,32 +347,6 @@ struct RoomDeckView: View {
                     PillKey(theme: theme, title: "HGiG", active: s.hgigMode == 1, enabled: store.canWrite, compact: true, accentOverride: theme.accent) {
                         let next = s.hgigMode == 1 ? 0 : 1
                         store.setAvoc(label: "HGiG", optName: next == 1 ? "On" : "Off", method: "SetHgigMode", args: [0, next]) { $0.hgigMode = next }
-                    }
-                }
-                // Samsung TV Peak Brightness
-                HStack(spacing: 5) {
-                    Text("PEAK")
-                        .font(theme.titleFont(10, weight: .bold))
-                        .foregroundStyle(theme.accent)
-                        .frame(width: 44, alignment: .leading)
-                    ForEach([("Off", 0), ("Med", 1), ("High", 2)], id: \.1) { name, v in
-                        PillKey(theme: theme, title: name, active: s.peakBrightness == v, enabled: store.canWrite, compact: true, accentOverride: theme.accent) {
-                            store.setAvoc(label: "Peak Brightness", optName: name, method: "SetPeakBrightness", args: [v, 0]) { $0.peakBrightness = v }
-                        }
-                    }
-                }
-                // Streaming Box HDR Output Mode (native Box HDR boost)
-                if store.enableStreamBox {
-                    HStack(spacing: 5) {
-                        Text("BOX")
-                            .font(theme.titleFont(10, weight: .bold))
-                            .foregroundStyle(theme.boxAccent)
-                            .frame(width: 44, alignment: .leading)
-                        ForEach([("Off", "off"), ("HLG", "hlg"), ("PQ", "hdr")], id: \.1) { name, m in
-                            PillKey(theme: theme, title: name, active: c.boostMode == m, enabled: store.canControlHub, compact: true, accentOverride: theme.boxAccent) {
-                                store.boxSetBoost(m)
-                            }
-                        }
                     }
                 }
             }
@@ -529,6 +577,49 @@ struct RoomDeckView: View {
                         let next = s.hgigMode == 1 ? 0 : 1
                         store.setAvoc(label: "HGiG", optName: next == 1 ? "On" : "Off", method: "SetHgigMode", args: [0, next]) { $0.hgigMode = next }
                     }
+                }
+            }
+        }
+    }
+
+    private var roomBridgeRootCard: some View {
+        let hr = store.hubRoot
+        let isDemo = store.mode == .demo
+        let rootOk = isDemo || hr.hubRootOk == true
+        let bridgeOk = isDemo || hr.bridgeLive
+        let badge = hr.summaryBadge(hubLinked: store.hubLinked, isDemo: isDemo)
+        let badgeColor: Color = (rootOk && bridgeOk) ? theme.green : ((bridgeOk || rootOk) ? theme.accentSecondary : theme.red)
+
+        return PanelCard(
+            theme: theme,
+            title: "Bridge & Root (:47812)",
+            icon: "bolt.shield.fill",
+            accentOverride: badgeColor,
+            trailing: badge,
+            trailingColor: badgeColor
+        ) {
+            HStack(spacing: 6) {
+                PillKey(
+                    theme: theme,
+                    title: store.wakingBridge ? "Waking..." : "Wake :47812",
+                    active: !bridgeOk && store.canControlHub && !store.wakingBridge,
+                    enabled: store.canControlHub && !store.wakingBridge,
+                    compact: true,
+                    accentOverride: bridgeOk ? theme.green : theme.accentSecondary
+                ) {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    store.wakeBridge()
+                }
+                PillKey(
+                    theme: theme,
+                    title: store.acquiringRoot ? "Rooting..." : "Re-Root TV",
+                    active: hr.hubRootOk == false && store.canControlHub && !store.acquiringRoot,
+                    enabled: store.canControlHub && !store.acquiringRoot,
+                    compact: true,
+                    accentOverride: rootOk ? theme.accent : theme.red
+                ) {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    store.reacquireRoot()
                 }
             }
         }
@@ -801,7 +892,7 @@ struct ControlDeckView: View {
 
             // 10. Quick Thumb Bar (Mono & Midnight layouts)
             if theme.quickThumbBar {
-                let remoteReady = store.mode == .demo || !store.tvIp.isEmpty
+                let remoteReady = store.mode == .demo || !store.tvIp.isEmpty || store.canControlHub
                 PanelCard(theme: theme, title: "Quick Thumb Remote", icon: "hand.tap.fill") {
                     HStack(spacing: 6) {
                         PillKey(theme: theme, title: "Back", enabled: remoteReady, compact: true) { store.sendRemoteKey("KEY_RETURN", label: "Back") }
@@ -858,24 +949,26 @@ struct RemoteDeckView: View {
     let onOpenConnect: () -> Void
 
     var body: some View {
-        let remoteReady = store.mode == .demo || !store.tvIp.isEmpty
+        let remoteReady = store.mode == .demo || !store.tvIp.isEmpty || store.canControlHub
         let statusTag: String = {
             if store.mode == .demo { return "DEMO" }
             if store.wsPairing { return "PRESS ALLOW ON TV..." }
-            return store.wsToken.isEmpty ? "TAP PAIR ONCE" : "PAIRED · 60S"
+            if !store.wsToken.isEmpty { return "PAIRED · 60S" }
+            if store.canControlHub { return "HUB PAIRED" }
+            return "TAP PAIR ONCE"
         }()
 
         VStack(spacing: theme.airyCards ? 10 : 8) {
             PanelCard(
                 theme: theme,
-                title: "Samsung Remote (:8002)",
+                title: "Samsung Remote",
                 icon: "antenna.radiowaves.left.and.right",
                 trailing: statusTag,
-                trailingColor: (store.wsToken.isEmpty && store.mode != .demo) || store.wsPairing ? theme.accent : theme.green
+                trailingColor: (store.wsToken.isEmpty && !store.canControlHub && store.mode != .demo) || store.wsPairing ? theme.accent : theme.green
             ) {
                 HStack(spacing: 6) {
                     PowerRocker(theme: theme, isAwake: store.isAwake, onPowerOn: { store.powerOn() }, onPowerOff: { store.powerOff() })
-                    if store.mode != .demo && store.wsToken.isEmpty {
+                    if store.mode != .demo && store.wsToken.isEmpty && !store.canControlHub {
                         PillKey(theme: theme, title: store.wsPairing ? "Wait..." : "Pair", active: true, enabled: !store.wsPairing) {
                             if store.tvIp.isEmpty { onOpenConnect() } else { store.pairSamsungRemote() }
                         }
@@ -898,8 +991,7 @@ struct RemoteDeckView: View {
                         enabled: remoteReady && !store.wsPairing,
                         compact: true
                     ) {
-                        if store.tvIp.isEmpty && store.mode != .demo { onOpenConnect() }
-                        else if store.mode == .demo { store.sendRemoteKey("KEY_1", label: "Dev Mode 12345") }
+                        if store.tvIp.isEmpty && !store.canControlHub && store.mode != .demo { onOpenConnect() }
                         else { store.openTvDevMode() }
                     }
                 }
@@ -950,6 +1042,49 @@ struct RemoteDeckView: View {
             }
         }
     }
+
+    private var roomBridgeRootCard: some View {
+        let hr = store.hubRoot
+        let isDemo = store.mode == .demo
+        let rootOk = isDemo || hr.hubRootOk == true
+        let bridgeOk = isDemo || hr.bridgeLive
+        let badge = hr.summaryBadge(hubLinked: store.hubLinked, isDemo: isDemo)
+        let badgeColor: Color = (rootOk && bridgeOk) ? theme.green : ((bridgeOk || rootOk) ? theme.accentSecondary : theme.red)
+
+        return PanelCard(
+            theme: theme,
+            title: "Bridge & Root (:47812)",
+            icon: "bolt.shield.fill",
+            accentOverride: badgeColor,
+            trailing: badge,
+            trailingColor: badgeColor
+        ) {
+            HStack(spacing: 6) {
+                PillKey(
+                    theme: theme,
+                    title: store.wakingBridge ? "Waking..." : "Wake :47812",
+                    active: !bridgeOk && store.canControlHub && !store.wakingBridge,
+                    enabled: store.canControlHub && !store.wakingBridge,
+                    compact: true,
+                    accentOverride: bridgeOk ? theme.green : theme.accentSecondary
+                ) {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    store.wakeBridge()
+                }
+                PillKey(
+                    theme: theme,
+                    title: store.acquiringRoot ? "Rooting..." : "Re-Root TV",
+                    active: hr.hubRootOk == false && store.canControlHub && !store.acquiringRoot,
+                    enabled: store.canControlHub && !store.acquiringRoot,
+                    compact: true,
+                    accentOverride: rootOk ? theme.accent : theme.red
+                ) {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    store.reacquireRoot()
+                }
+            }
+        }
+    }
 }
 
 // MARK: - Health & Hub Tab
@@ -965,6 +1100,85 @@ struct HealthHubView: View {
         let s = store.status
 
         VStack(spacing: theme.airyCards ? 10 : 9) {
+            if enablePersonalRoot {
+                let hr = store.hubRoot
+                let isDemo = store.mode == .demo
+                let rootOk = isDemo || hr.hubRootOk == true
+                let bridgeOk = isDemo || hr.bridgeLive
+                let badge = hr.summaryBadge(hubLinked: store.hubLinked, isDemo: isDemo)
+                let badgeColor: Color = (rootOk && bridgeOk) ? theme.green : ((bridgeOk || rootOk) ? theme.accentSecondary : theme.red)
+
+                PanelCard(
+                    theme: theme,
+                    title: "AVOC Bridge & Root Control",
+                    icon: "bolt.shield.fill",
+                    accentOverride: badgeColor,
+                    trailing: badge,
+                    trailingColor: badgeColor
+                ) {
+                    VStack(spacing: 8) {
+                        VStack(spacing: 5) {
+                            row("Direct Bridge (:47812)", isDemo ? "LIVE (DEMO)" : (hr.bridgeDirectOk ? "LIVE (\(store.health.app ?? "kdbus"))" : "STANDBY / LAN"))
+                            row("Hub Root (/tv/status)", isDemo ? "LIVE (DEMO)" : (!store.hubLinked ? "HUB UNLINKED" : (hr.hubRootOk == true ? "LIVE" : (hr.hubRootOk == false ? "DOWN — TAP RE-ROOT" : "CHECKING..."))))
+                            row("Hub Transport", isDemo ? "tv_http (:47812)" : (hr.hubTransport == "tv_http" ? "tv_http (:47812)" : (hr.hubTransport ?? (hr.hubTelemetryAvailable ? "tv_http (:47812)" : "--"))))
+                            if let ms = hr.hubLatencyMs {
+                                row("Hub Bridge Latency", "\(ms)ms")
+                            }
+                            row("Dev Mode / Host IP", "\(hr.devModeEnabled == true ? "ON" : (hr.devModeEnabled == false ? "OFF" : "--")) · \(t.devIp ?? "UNSET")")
+                            if let err = hr.hubError, !err.isEmpty {
+                                row("Last Hub Note", String(err.prefix(44)))
+                            }
+                        }
+
+                        HStack(spacing: 6) {
+                            PillKey(
+                                theme: theme,
+                                title: store.wakingBridge ? "Waking..." : "Wake Bridge (:47812)",
+                                active: !bridgeOk && store.canControlHub && !store.wakingBridge,
+                                enabled: store.canControlHub && !store.wakingBridge,
+                                compact: true,
+                                accentOverride: theme.accentSecondary
+                            ) {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                store.wakeBridge()
+                            }
+                            PillKey(
+                                theme: theme,
+                                title: store.acquiringRoot ? "Rooting..." : "Reacquire Root",
+                                active: hr.hubRootOk == false && store.canControlHub && !store.acquiringRoot,
+                                enabled: store.canControlHub && !store.acquiringRoot,
+                                compact: true,
+                                accentOverride: rootOk ? theme.accent : theme.red
+                            ) {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                store.reacquireRoot()
+                            }
+                        }
+
+                        HStack(spacing: 6) {
+                            PillKey(
+                                theme: theme,
+                                title: "Refresh Root",
+                                enabled: store.canControlHub && !store.busy,
+                                compact: true
+                            ) {
+                                store.refreshHubRoot(force: true)
+                            }
+                            PillKey(
+                                theme: theme,
+                                title: store.restartingTv ? "Rebooting..." : "Cold Restart TV",
+                                enabled: store.canControlHub && !store.restartingTv,
+                                compact: true,
+                                accentOverride: theme.red
+                            ) {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                store.coldRestartTv()
+                            }
+                        }
+                    }
+                }
+            }
+
             PanelCard(theme: theme, title: "On-Screen Signal (No-Root AVOC)", icon: "waveform.path.ecg", trailing: s.ok ? s.hdrLabel : "OFF", trailingColor: s.isHdrActive ? theme.accentSecondary : theme.green) {
                 VStack(spacing: 5) {
                     row("TV Model / Power", "\(store.tvModel.isEmpty ? "Samsung Tizen" : store.tvModel) · \(store.tvPowerState.isEmpty ? store.mode.rawValue.uppercased() : store.tvPowerState)")
@@ -974,6 +1188,8 @@ struct HealthHubView: View {
                     row("Low Lag / Game", "\(s.lowInputLag == 1 ? "LOW LAG" : "STD") · \(s.realGameMode == 1 ? "GAME ON" : "OFF")")
                     row("Color Space / Tone", "\(s.colorSpaceLabel) · \(s.colorToneLabel)")
                     row("Bright / Contr / Sharp", "\(s.brightness.map(String.init) ?? "-") / \(s.contrast.map(String.init) ?? "-") / \(s.sharpness.map(String.init) ?? "-")")
+                    row("Gamma / DynCon / BlkEq", "\(s.gamma.map(String.init) ?? "-") / \(s.dynamicContrast.map(String.init) ?? "-") / \(s.dynamicBlackEq.map(String.init) ?? "-")")
+                    row("Motion / Filmmaker Auto", "AMP \(s.autoMotionPlus.map(String.init) ?? "-") · SMC \(s.smcOnOff.map(String.init) ?? "-") · FMM \(s.filmmakerAuto.map(String.init) ?? "-")")
                 }
             }
 
@@ -1011,7 +1227,19 @@ struct HealthHubView: View {
             }
 
             PanelCard(theme: theme, title: "Developer Mode IP", icon: "terminal.fill", trailing: t.devIp ?? "UNSET") {
+                let devIpWritable = store.canWrite || (enablePersonalRoot && store.hubLinked)
                 VStack(spacing: 8) {
+                    if enablePersonalRoot {
+                        HStack(spacing: 6) {
+                            ForEach(devModeIpPresets) { preset in
+                                let selected = t.devIp?.trimmingCharacters(in: .whitespacesAndNewlines) == preset.ip
+                                PillKey(theme: theme, title: preset.shortLabel, active: selected, enabled: devIpWritable, compact: true) {
+                                    devIpInput = preset.ip
+                                    store.setDevIp(preset.ip)
+                                }
+                            }
+                        }
+                    }
                     TextField("192.168.x.x or 127.0.0.1", text: $devIpInput)
                         .font(theme.numFont(13, weight: .regular))
                         .padding(10)
@@ -1019,10 +1247,12 @@ struct HealthHubView: View {
                         .foregroundStyle(theme.ink)
                         .keyboardType(.decimalPad)
                     HStack(spacing: 8) {
-                        PillKey(theme: theme, title: "Save IP", enabled: store.canWrite) { store.setDevIp(devIpInput) }
-                        PillKey(theme: theme, title: "127.0.0.1", enabled: store.canWrite) {
-                            devIpInput = "127.0.0.1"
-                            store.setDevIp("127.0.0.1")
+                        PillKey(theme: theme, title: "Save IP", enabled: devIpWritable) { store.setDevIp(devIpInput) }
+                        if !enablePersonalRoot {
+                            PillKey(theme: theme, title: "127.0.0.1", enabled: store.canWrite) {
+                                devIpInput = "127.0.0.1"
+                                store.setDevIp("127.0.0.1")
+                            }
                         }
                     }
                 }
@@ -1427,12 +1657,49 @@ private struct ConnectSheet: View {
                             }
                         }
 
+                        if enablePersonalRoot {
+                            let hr = store.hubRoot
+                            let badge = hr.summaryBadge(hubLinked: store.hubLinked, isDemo: store.mode == .demo)
+                            let badgeColor: Color = (store.mode == .demo || (hr.bridgeLive && hr.hubRootOk == true)) ? theme.green : ((hr.bridgeLive || hr.hubRootOk == true) ? theme.accentSecondary : theme.red)
+                            PanelCard(
+                                theme: theme,
+                                title: "Bridge & Root Recovery",
+                                icon: "bolt.shield.fill",
+                                accentOverride: badgeColor,
+                                trailing: badge,
+                                trailingColor: badgeColor
+                            ) {
+                                HStack(spacing: 6) {
+                                    PillKey(
+                                        theme: theme,
+                                        title: store.wakingBridge ? "Waking..." : "Wake :47812",
+                                        active: !hr.bridgeLive && store.canControlHub && !store.wakingBridge,
+                                        enabled: store.canControlHub && !store.wakingBridge,
+                                        compact: true,
+                                        accentOverride: theme.accentSecondary
+                                    ) {
+                                        store.wakeBridge()
+                                    }
+                                    PillKey(
+                                        theme: theme,
+                                        title: store.acquiringRoot ? "Rooting..." : "Reacquire Root",
+                                        active: hr.hubRootOk == false && store.canControlHub && !store.acquiringRoot,
+                                        enabled: store.canControlHub && !store.acquiringRoot,
+                                        compact: true,
+                                        accentOverride: hr.hubRootOk == true ? theme.accent : theme.red
+                                    ) {
+                                        store.reacquireRoot()
+                                    }
+                                }
+                            }
+                        }
+
                         PanelCard(
                             theme: theme,
                             title: "TV Remote (:8002) & Dev Mode",
                             icon: "key.radiowaves.forward.fill",
-                            trailing: store.wsPairing ? "WAIT ALLOW..." : (store.wsToken.isEmpty ? "UNPAIRED" : "PAIRED"),
-                            trailingColor: store.wsPairing ? theme.accent : (store.wsToken.isEmpty ? theme.inkMuted : theme.green)
+                            trailing: store.wsPairing ? "WAIT ALLOW..." : (!store.wsToken.isEmpty ? "PAIRED" : (store.canControlHub ? "HUB PAIRED" : "UNPAIRED")),
+                            trailingColor: store.wsPairing ? theme.accent : ((!store.wsToken.isEmpty || store.canControlHub) ? theme.green : theme.inkMuted)
                         ) {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 6) {

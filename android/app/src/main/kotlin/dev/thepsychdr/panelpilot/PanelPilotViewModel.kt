@@ -5,7 +5,9 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.thepsychdr.panelpilot.net.AvocStatus
+import dev.thepsychdr.panelpilot.net.ENABLE_PERSONAL_ROOT
 import dev.thepsychdr.panelpilot.net.HealthState
+import dev.thepsychdr.panelpilot.net.HubRootState
 import dev.thepsychdr.panelpilot.net.LanRules
 import dev.thepsychdr.panelpilot.net.PanelPilotClient
 import dev.thepsychdr.panelpilot.net.QuickSetupPreset
@@ -27,10 +29,13 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 
 enum class ConnMode { DEMO, LIVE, STANDBY }
 
@@ -127,6 +132,10 @@ data class PanelPilotUiState(
   val soundbar: SoundbarState = DEMO_SOUNDBAR,
   val streamBox: StreamBoxState = DEMO_STREAMBOX,
   val roomHeat: RoomHeatState = DEMO_ROOMHEAT,
+  val hubRoot: HubRootState = DEMO_HUB_ROOT,
+  val wakingBridge: Boolean = false,
+  val acquiringRoot: Boolean = false,
+  val restartingTv: Boolean = false,
 ) {
   val canWrite: Boolean
     get() = mode == ConnMode.DEMO || (mode == ConnMode.LIVE && LanRules.canWriteLive(token, health))
@@ -140,7 +149,20 @@ data class PanelPilotUiState(
 
   val canControlHub: Boolean
     get() = mode == ConnMode.DEMO || LanRules.isPrivateHubUrl(hubUrl)
+
+  val hubLinked: Boolean
+    get() = LanRules.isPrivateHubUrl(hubUrl)
 }
+
+val DEMO_HUB_ROOT = HubRootState(
+  bridgeDirectOk = true,
+  hubChecked = true,
+  hubRootOk = true,
+  hubTransport = "tv_http",
+  hubLatencyMs = 18,
+  hubTelemetryAvailable = true,
+  devModeEnabled = true,
+)
 
 val DEMO_SOUNDBAR = SoundbarState(
   ok = true,
@@ -229,7 +251,8 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
   val ui: StateFlow<PanelPilotUiState> = _ui.asStateFlow()
 
   init {
-    if (_ui.value.tvIp.isNotBlank() && _ui.value.mode != ConnMode.DEMO) {
+    val initUi = _ui.value
+    if (initUi.mode != ConnMode.DEMO && (initUi.tvIp.isNotBlank() || initUi.hubLinked)) {
       refresh()
     }
     // Live 1s countdown while Screensaver Work Mode is active
@@ -256,7 +279,7 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       while (true) {
         delay(8000)
         val cur = _ui.value
-        if (cur.mode == ConnMode.LIVE && cur.tvIp.isNotBlank() && !cur.busy && !cur.wsPairing) {
+        if (cur.mode == ConnMode.LIVE && (cur.tvIp.isNotBlank() || cur.hubLinked) && !cur.busy && !cur.wsPairing && !cur.wakingBridge && !cur.acquiringRoot) {
           refresh(silent = true)
         }
       }
@@ -294,6 +317,7 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       source = src,
       telemetry = if (demo) DEMO_TELEMETRY else TelemetryState(),
       status = if (demo) DEMO_STATUS else AvocStatus(),
+      smartHubBackupJson = prefs.getString("smarthub_backup", null),
       enableSoundbar = enBar,
       enableStreamBox = enBox,
       enableRoomHeat = enHeat,
@@ -302,6 +326,7 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       soundbar = if (demo) DEMO_SOUNDBAR else SoundbarState(),
       streamBox = if (demo) DEMO_STREAMBOX else StreamBoxState(),
       roomHeat = if (demo) DEMO_ROOMHEAT else RoomHeatState(),
+      hubRoot = if (demo) DEMO_HUB_ROOT else HubRootState(),
     )
   }
 
@@ -552,12 +577,17 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
 
   fun boxSetBoost(mode: String) {
     val lbl = when (mode) {
-      "off" -> "Box HDR Off"
-      "hlg" -> "Box HDR: HLG"
-      else -> "Box HDR: PQ"
+      "off" -> "Box HDR: SDR (Auto)"
+      "hlg" -> "Box HDR: HLG → TV"
+      else -> "Box HDR: PQ → TV"
     }
     sendHubAct("cube", "boost", JsonPrimitive(mode), lbl) {
       it.copy(streamBox = it.streamBox.copy(boostMode = mode))
+    }
+    // Give the Box HDMI infoframe + TV HDR pipeline ~2.5s to lock, then refresh both TV & Hub status.
+    viewModelScope.launch {
+      delay(2500L)
+      if (_ui.value.mode != ConnMode.DEMO) refresh(silent = true)
     }
   }
 
@@ -572,12 +602,14 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
           status = DEMO_STATUS,
           soundbar = DEMO_SOUNDBAR,
           streamBox = DEMO_STREAMBOX,
+          roomHeat = DEMO_ROOMHEAT,
+          hubRoot = DEMO_HUB_ROOT,
           toast = "Demo mode active",
         )
       }
     } else {
-      _ui.update { it.copy(mode = ConnMode.STANDBY) }
-      if (_ui.value.tvIp.isNotBlank()) refresh()
+      _ui.update { it.copy(mode = ConnMode.STANDBY, hubRoot = HubRootState()) }
+      if (_ui.value.tvIp.isNotBlank() || _ui.value.hubLinked) refresh()
     }
   }
 
@@ -640,6 +672,12 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       _ui.update { it.copy(demoPowerOn = false, toast = "Standby (Demo)") }
       return
     }
+    if (cur.wsToken.isBlank() && cur.canControlHub) {
+      sendHubAct("tv", "key", JsonPrimitive("power"), "Standby sent (Hub)") {
+        it.copy(mode = ConnMode.STANDBY)
+      }
+      return
+    }
     if (cur.tvIp.isBlank()) {
       flash("Set TV IP first")
       return
@@ -697,6 +735,14 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
   fun openTvDevMode(ipOverride: String? = null) {
     val cur = _ui.value
     if (cur.wsPairing) return
+    if (cur.mode == ConnMode.DEMO) {
+      flash("Dev Mode 1-2-3-4-5 sent (Demo)")
+      return
+    }
+    if (cur.wsToken.isBlank() && cur.canControlHub) {
+      sendHubAct("tv", "macro", JsonPrimitive("dev_mode"), "Sent 1-2-3-4-5 via Hub") { it }
+      return
+    }
     val ip = (ipOverride?.trim()?.takeIf { it.isNotEmpty() } ?: cur.tvIp).trim()
     if (!LanRules.isPrivateTvLanIp(ip)) {
       flash(if (ip == "127.0.0.1") "Enter your TV's LAN IP (192.168.x.x), not 127.0.0.1" else "Enter your TV's private LAN IP first")
@@ -741,6 +787,13 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       flash("${label ?: keyCode} (Demo)")
       return
     }
+    if (cur.wsToken.isBlank() && cur.canControlHub) {
+      val hubKey = LanRules.hubKeyName(keyCode)
+      if (hubKey != null) {
+        sendHubAct("tv", "key", JsonPrimitive(hubKey), label ?: hubKey.uppercase()) { it }
+        return
+      }
+    }
     if (!LanRules.isPrivateTvLanIp(cur.tvIp)) {
       flash("Set your TV's LAN IP first")
       return
@@ -775,6 +828,17 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       return
     }
     val keyCode = LanRules.hdmiSourceKey(src)
+    if (keyCode != null && cur.wsToken.isBlank() && cur.canControlHub) {
+      val hubKey = LanRules.hubKeyName(keyCode)
+      if (hubKey != null) {
+        sendHubAct("tv", "key", JsonPrimitive(hubKey), "Switched to ${src.uppercase()}") { it }
+        viewModelScope.launch {
+          delay(400)
+          refresh(silent = true)
+        }
+        return
+      }
+    }
     if (keyCode != null && cur.wsToken.isNotBlank() && LanRules.isPrivateTvLanIp(cur.tvIp)) {
       viewModelScope.launch {
         val (ok, newTok, err) = withContext(Dispatchers.IO) {
@@ -795,13 +859,21 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
 
   private fun refreshStatusOnly() {
     val cur = _ui.value
-    if (cur.mode != ConnMode.LIVE || cur.tvIp.isBlank()) return
+    if (cur.mode != ConnMode.LIVE) return
     viewModelScope.launch {
       val ip = cur.tvIp
       val src = cur.source
+      val useHub = cur.health.app == "hub" || ip.isBlank()
       val status = withContext(Dispatchers.IO) {
-        val s = client.get(ip, "/avoc/status?source=$src")
-        if (s.ok) runCatching { client.json.decodeFromJsonElement<AvocStatus>(s.body) }.getOrNull() else null
+        if (useHub && cur.hubLinked) {
+          val hs = client.hubGet(cur.hubUrl, cur.hubToken, "/tv/status?refresh=1", timeoutSec = 10L)
+          if (hs.ok && ((hs.body["root"] as? JsonPrimitive)?.booleanOrNull == true || (hs.body["ok"] as? JsonPrimitive)?.booleanOrNull == true)) {
+            runCatching { client.json.decodeFromJsonElement<AvocStatus>(hs.body).copy(ok = true) }.getOrNull()
+          } else null
+        } else if (ip.isNotBlank()) {
+          val s = client.get(ip, "/avoc/status?source=$src")
+          if (s.ok) runCatching { client.json.decodeFromJsonElement<AvocStatus>(s.body) }.getOrNull() else null
+        } else null
       }
       if (status != null) {
         _ui.update { it.copy(status = status) }
@@ -815,10 +887,10 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       if (!silent) flash("Demo telemetry refreshed")
       return
     }
-    if ((cur.enableSoundbar || cur.enableStreamBox || cur.enableRoomHeat) && LanRules.isPrivateHubUrl(cur.hubUrl)) {
+    if ((cur.enableSoundbar || cur.enableStreamBox || cur.enableRoomHeat) && cur.hubLinked) {
       refreshHub(silent = true)
     }
-    if (cur.tvIp.isBlank()) {
+    if (cur.tvIp.isBlank() && !cur.hubLinked) {
       if (!silent) flash("Tap TV pill to set your TV IP")
       return
     }
@@ -827,6 +899,7 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       val ip = cur.tvIp
       val src = cur.source
       val res = withContext(Dispatchers.IO) {
+        if (ip.isBlank()) return@withContext listOf(null, null, null, null)
         val devInfo = if (silent && cur.tvModel.isNotBlank() && cur.tvMac.isNotBlank()) null else client.getSamsungDeviceInfo(ip)
         val h = client.get(ip, "/health")
         if (!h.ok) return@withContext listOf(devInfo, null, null, null)
@@ -843,7 +916,65 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       val status = res[3] as? AvocStatus
       val discoveredMac = devInfo?.mac?.takeIf { cur.tvMac.isBlank() }
       if (discoveredMac != null) prefs.edit().putString("tv_mac", discoveredMac).apply()
+
+      // Query linked AV Hub /tv/status + /tv/telemetry whenever direct :47812 is unavailable OR personal root telemetry is enabled.
+      val needHubTv = cur.hubLinked && (health == null || ENABLE_PERSONAL_ROOT)
+      var hubStatus: AvocStatus? = null
+      var hubTelem: TelemetryState? = null
+      var nextHubRoot = cur.hubRoot.copy(bridgeDirectOk = health != null)
+      if (needHubTv) {
+        val hubTriple = withContext(Dispatchers.IO) {
+          val hs = client.hubGet(cur.hubUrl, cur.hubToken, "/tv/status", timeoutSec = 8L)
+          val ht = if (health == null || telem == null || ENABLE_PERSONAL_ROOT) {
+            client.hubGet(cur.hubUrl, cur.hubToken, "/tv/telemetry", timeoutSec = 6L)
+          } else null
+          var rootState = nextHubRoot
+          var parsedS: AvocStatus? = null
+          if (hs.ok) {
+            rootState = LanRules.parseHubRootStatus(hs.body, rootState)
+            if (rootState.hubRootOk == true || (hs.body["ok"] as? JsonPrimitive)?.booleanOrNull == true) {
+              parsedS = runCatching { client.json.decodeFromJsonElement<AvocStatus>(hs.body).copy(ok = true) }.getOrNull()
+            }
+          } else if (hs.error != null) {
+            rootState = rootState.copy(hubChecked = true, hubError = hs.error)
+          }
+          var parsedT: TelemetryState? = null
+          if (ht != null && ht.ok) {
+            val tOk = (ht.body["ok"] as? JsonPrimitive)?.booleanOrNull == true
+            val tAvail = (ht.body["available"] as? JsonPrimitive)?.booleanOrNull ?: tOk
+            val devModeInt = (ht.body["devMode"] as? JsonPrimitive)?.intOrNull
+            rootState = rootState.copy(
+              hubTelemetryAvailable = tOk && tAvail,
+              devModeEnabled = devModeInt?.let { it == 1 } ?: rootState.devModeEnabled,
+            )
+            if (tOk) {
+              parsedT = runCatching { client.json.decodeFromJsonElement<TelemetryState>(ht.body) }.getOrNull()
+            }
+          }
+          Triple(parsedS, parsedT, rootState)
+        }
+        hubStatus = hubTriple.first
+        hubTelem = hubTriple.second
+        nextHubRoot = hubTriple.third
+      }
+
       if (health == null) {
+        if (hubStatus != null || hubTelem != null) {
+          _ui.update {
+            it.copy(
+              mode = ConnMode.LIVE,
+              tvModel = devInfo?.model ?: it.tvModel,
+              tvPowerState = "on",
+              tvMac = discoveredMac ?: it.tvMac,
+              health = HealthState(ok = true, paired = true, pairingOpen = false, writesAllowed = true, tokenRequired = false, app = "hub"),
+              telemetry = hubTelem ?: it.telemetry,
+              status = hubStatus ?: it.status,
+              hubRoot = nextHubRoot,
+              busy = false,
+            )
+          }
+          return@launch
+        }
         val pwr = devInfo?.powerState ?: "standby"
         _ui.update {
           it.copy(
@@ -851,8 +982,9 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
             tvModel = devInfo?.model ?: it.tvModel,
             tvPowerState = pwr,
             tvMac = discoveredMac ?: it.tvMac,
+            hubRoot = nextHubRoot,
             busy = false,
-            toast = if (silent) it.toast else if (devInfo != null) "${devInfo.model ?: ip}: $pwr" else "TV offline / standby ($ip)",
+            toast = if (silent) it.toast else if (devInfo != null) "${devInfo.model ?: ip}: $pwr" else "TV offline / standby (${ip.ifBlank { "Hub" }})",
           )
         }
         return@launch
@@ -864,13 +996,163 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
           tvPowerState = devInfo?.powerState ?: "on",
           tvMac = discoveredMac ?: it.tvMac,
           health = health,
-          telemetry = telem ?: it.telemetry,
-          status = status ?: it.status,
+          telemetry = telem ?: hubTelem ?: it.telemetry,
+          status = status ?: hubStatus ?: it.status,
+          hubRoot = nextHubRoot,
           busy = false,
         )
       }
       if (autoPair && health.tokenRequired != false && !health.paired && health.pairingOpen) {
         pairTv()
+      }
+    }
+  }
+
+  fun refreshHubRoot(force: Boolean = true) {
+    if (!ENABLE_PERSONAL_ROOT) return
+    val cur = _ui.value
+    if (cur.mode == ConnMode.DEMO) {
+      flash("Bridge & Root live (Demo)")
+      return
+    }
+    if (!cur.hubLinked) {
+      flash("Link your AV Hub in Quick Setup first")
+      return
+    }
+    viewModelScope.launch {
+      _ui.update { it.copy(busy = true) }
+      val q = if (force) "?refresh=1" else ""
+      val (rootState, parsedS, parsedT, err) = withContext(Dispatchers.IO) {
+        val hs = client.hubGet(cur.hubUrl, cur.hubToken, "/tv/status$q", timeoutSec = 20L)
+        val ht = client.hubGet(cur.hubUrl, cur.hubToken, "/tv/telemetry$q", timeoutSec = 8L)
+        var rs = cur.hubRoot
+        var s: AvocStatus? = null
+        var t: TelemetryState? = null
+        if (hs.ok) {
+          rs = LanRules.parseHubRootStatus(hs.body, rs)
+          if (rs.hubRootOk == true) {
+            s = runCatching { client.json.decodeFromJsonElement<AvocStatus>(hs.body).copy(ok = true) }.getOrNull()
+          }
+        } else {
+          rs = rs.copy(hubChecked = true, hubError = hs.error)
+        }
+        if (ht.ok) {
+          val tOk = (ht.body["ok"] as? JsonPrimitive)?.booleanOrNull == true
+          val tAvail = (ht.body["available"] as? JsonPrimitive)?.booleanOrNull ?: tOk
+          val devModeInt = (ht.body["devMode"] as? JsonPrimitive)?.intOrNull
+          rs = rs.copy(
+            hubTelemetryAvailable = tOk && tAvail,
+            devModeEnabled = devModeInt?.let { it == 1 } ?: rs.devModeEnabled,
+          )
+          if (tOk) t = runCatching { client.json.decodeFromJsonElement<TelemetryState>(ht.body) }.getOrNull()
+        }
+        listOf(rs, s, t, if (hs.ok) null else hs.error)
+      }
+      val rs = rootState as HubRootState
+      val ps = parsedS as? AvocStatus
+      val pt = parsedT as? TelemetryState
+      val msg = when {
+        err != null -> err as String
+        rs.hubRootOk == true -> "Hub Root LIVE (${rs.hubTransport ?: "ok"})"
+        else -> rs.hubError ?: "TV Root down — tap Reacquire Root"
+      }
+      _ui.update {
+        it.copy(
+          hubRoot = rs,
+          status = ps ?: it.status,
+          telemetry = pt ?: it.telemetry,
+          busy = false,
+          toast = msg,
+        )
+      }
+    }
+  }
+
+  fun wakeBridge() {
+    if (!ENABLE_PERSONAL_ROOT) return
+    val cur = _ui.value
+    if (cur.wakingBridge) return
+    if (cur.mode == ConnMode.DEMO) {
+      _ui.update { it.copy(hubRoot = DEMO_HUB_ROOT, toast = "Bridge :47812 awake (Demo)") }
+      return
+    }
+    if (!cur.hubLinked) {
+      flash("Link your AV Hub in Quick Setup to wake :47812")
+      return
+    }
+    viewModelScope.launch {
+      _ui.update { it.copy(wakingBridge = true, toast = "Waking :47812 bridge via Hub...") }
+      val r = withContext(Dispatchers.IO) {
+        client.hubAct(cur.hubUrl, cur.hubToken, "tv", "wake_bridge", JsonNull, timeoutSec = 35L)
+      }
+      val msg = if (r.ok) {
+        val already = (r.body["alreadyRunning"] as? JsonPrimitive)?.booleanOrNull == true
+        val healthy = (r.body["healthy"] as? JsonPrimitive)?.booleanOrNull == true
+        when {
+          already -> "Bridge :47812 already running"
+          healthy -> "Bridge :47812 woken & healthy"
+          else -> "Bridge :47812 launch sent — checking..."
+        }
+      } else {
+        r.error ?: "Wake bridge failed"
+      }
+      _ui.update { it.copy(wakingBridge = false, toast = msg) }
+      if (r.ok) {
+        delay(600)
+        refresh(silent = true)
+      }
+    }
+  }
+
+  fun reacquireRoot() {
+    if (!ENABLE_PERSONAL_ROOT) return
+    val cur = _ui.value
+    if (cur.acquiringRoot) return
+    if (cur.mode == ConnMode.DEMO) {
+      _ui.update { it.copy(hubRoot = DEMO_HUB_ROOT, toast = "TV Root acquired (Demo)") }
+      return
+    }
+    if (!cur.hubLinked) {
+      flash("Link your AV Hub in Quick Setup to reacquire root")
+      return
+    }
+    viewModelScope.launch {
+      _ui.update { it.copy(acquiringRoot = true, toast = "Reacquiring TV root via Hub...") }
+      val r = withContext(Dispatchers.IO) {
+        client.hubAct(cur.hubUrl, cur.hubToken, "tv", "root", JsonNull, timeoutSec = 95L)
+      }
+      val msg = if (r.ok) "TV Root acquired" else (r.error ?: "Root reacquire failed")
+      _ui.update { it.copy(acquiringRoot = false, toast = msg) }
+      if (r.ok) {
+        delay(500)
+        refresh(silent = true)
+      }
+    }
+  }
+
+  fun coldRestartTv() {
+    if (!ENABLE_PERSONAL_ROOT) return
+    val cur = _ui.value
+    if (cur.restartingTv) return
+    if (cur.mode == ConnMode.DEMO) {
+      flash("Cold restart sent (Demo)")
+      return
+    }
+    if (!cur.hubLinked) {
+      flash("Link your AV Hub in Quick Setup for Cold Restart")
+      return
+    }
+    viewModelScope.launch {
+      _ui.update { it.copy(restartingTv = true, toast = "Holding Power ~6s for cold TV reboot...") }
+      val r = withContext(Dispatchers.IO) {
+        client.hubAct(cur.hubUrl, cur.hubToken, "tv", "restart", JsonNull, timeoutSec = 20L)
+      }
+      _ui.update {
+        it.copy(
+          restartingTv = false,
+          mode = if (r.ok) ConnMode.STANDBY else it.mode,
+          toast = if (r.ok) "TV cold restart triggered" else (r.error ?: "Cold restart failed"),
+        )
       }
     }
   }
@@ -910,9 +1192,22 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
     val prev = cur.status
     _ui.update { it.copy(status = optimistic(it.status)) }
     viewModelScope.launch {
-      val r = withContext(Dispatchers.IO) { client.setAvoc(cur.tvIp, cur.token, method, args) }
+      val useHub = cur.health.app == "hub" || cur.tvIp.isBlank()
+      val r = withContext(Dispatchers.IO) {
+        if (useHub && cur.hubLinked) {
+          val mapped = LanRules.hubAvocFallback(method, args, cur.source)
+          if (mapped != null) {
+            client.hubAct(cur.hubUrl, cur.hubToken, "tv", mapped.first, mapped.second, timeoutSec = 15L)
+          } else {
+            dev.thepsychdr.panelpilot.net.ApiReply(0, error = "Control requires direct LAN :47812")
+          }
+        } else {
+          client.setAvoc(cur.tvIp, cur.token, method, args)
+        }
+      }
       if (r.ok) {
         val ms = r.body["elapsedMs"]?.jsonPrimitive?.intOrNull
+          ?: (r.body["latencyMs"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.toInt()
         _ui.update { it.copy(lastLatencyMs = ms, toast = if (ms != null) "$label: $optName (${ms}ms)" else "$label: $optName") }
         delay(150)
         refreshStatusOnly()
@@ -942,11 +1237,19 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
     }
     viewModelScope.launch {
       val r = withContext(Dispatchers.IO) {
-        client.setScreensaver(cur.tvIp, cur.token, if (work) "work" else "default", if (work) minutes else null)
+        if ((cur.health.app == "hub" || cur.tvIp.isBlank()) && cur.hubLinked) {
+          val payload = buildJsonObject {
+            put("mode", if (work) "work" else "default")
+            if (work) put("minutes", minutes)
+          }
+          client.hubAct(cur.hubUrl, cur.hubToken, "tv", "screensaver", payload, timeoutSec = 10L)
+        } else {
+          client.setScreensaver(cur.tvIp, cur.token, if (work) "work" else "default", if (work) minutes else null)
+        }
       }
       if (r.ok) {
         flash(if (work) "Screensaver held ${minutes}m" else "Normal screensaver")
-        refresh()
+        refresh(silent = true)
       } else {
         flash(r.error ?: "Screensaver change failed")
       }
@@ -1021,15 +1324,26 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       _ui.update { it.copy(telemetry = it.telemetry.copy(devIp = ip), toast = "Dev IP -> $ip (restart TV)") }
       return
     }
-    if (!cur.canWrite) {
-      flash("Pair TV first")
+    if (!cur.canWrite && !cur.hubLinked) {
+      flash("Pair TV or link AV Hub first")
       return
     }
     viewModelScope.launch {
-      val r = withContext(Dispatchers.IO) { client.setDevIp(cur.tvIp, cur.token, ip) }
+      val r = withContext(Dispatchers.IO) {
+        val useHub = (cur.health.app == "hub" || cur.tvIp.isBlank() || !cur.hubRoot.bridgeDirectOk) && cur.hubLinked
+        if (useHub) {
+          client.hubAct(cur.hubUrl, cur.hubToken, "tv", "dev_ip", buildJsonObject { put("ip", ip) }, timeoutSec = 12L)
+        } else {
+          val direct = client.setDevIp(cur.tvIp, cur.token, ip)
+          if (!direct.ok && cur.hubLinked) {
+            client.hubAct(cur.hubUrl, cur.hubToken, "tv", "dev_ip", buildJsonObject { put("ip", ip) }, timeoutSec = 12L)
+          } else direct
+        }
+      }
       if (r.ok) {
-        flash("Dev IP saved ($ip) · restart TV")
-        refresh()
+        _ui.update { it.copy(telemetry = it.telemetry.copy(devIp = ip)) }
+        flash("Dev IP saved ($ip) · cold restart TV")
+        refresh(silent = true)
       } else {
         flash(r.error ?: "Dev IP write failed")
       }
