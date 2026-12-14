@@ -35,20 +35,6 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
-/**
- * Compile-time gate for optional hub-managed bridge controls and Dev Mode IP presets.
- * Public builds keep this `false` so no personal host presets or root controls are exposed.
- */
-const val ENABLE_PERSONAL_ROOT = false
-
-data class DevIpPreset(
-  val label: String,
-  val shortLabel: String,
-  val ip: String,
-)
-
-val DEV_MODE_IP_PRESETS: List<DevIpPreset> = emptyList()
-
 data class HubRootState(
   val bridgeDirectOk: Boolean = false,
   val hubChecked: Boolean = false,

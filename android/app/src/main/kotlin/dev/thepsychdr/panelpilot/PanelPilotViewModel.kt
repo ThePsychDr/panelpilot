@@ -5,7 +5,6 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.thepsychdr.panelpilot.net.AvocStatus
-import dev.thepsychdr.panelpilot.net.ENABLE_PERSONAL_ROOT
 import dev.thepsychdr.panelpilot.net.HealthState
 import dev.thepsychdr.panelpilot.net.HubRootState
 import dev.thepsychdr.panelpilot.net.LanRules
@@ -133,9 +132,6 @@ data class PanelPilotUiState(
   val streamBox: StreamBoxState = DEMO_STREAMBOX,
   val roomHeat: RoomHeatState = DEMO_ROOMHEAT,
   val hubRoot: HubRootState = DEMO_HUB_ROOT,
-  val wakingBridge: Boolean = false,
-  val acquiringRoot: Boolean = false,
-  val restartingTv: Boolean = false,
 ) {
   val canWrite: Boolean
     get() = mode == ConnMode.DEMO || (mode == ConnMode.LIVE && LanRules.canWriteLive(token, health))
@@ -279,7 +275,7 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       while (true) {
         delay(8000)
         val cur = _ui.value
-        if (cur.mode == ConnMode.LIVE && (cur.tvIp.isNotBlank() || cur.hubLinked) && !cur.busy && !cur.wsPairing && !cur.wakingBridge && !cur.acquiringRoot) {
+        if (cur.mode == ConnMode.LIVE && (cur.tvIp.isNotBlank() || cur.hubLinked) && !cur.busy && !cur.wsPairing) {
           refresh(silent = true)
         }
       }
@@ -917,15 +913,15 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       val discoveredMac = devInfo?.mac?.takeIf { cur.tvMac.isBlank() }
       if (discoveredMac != null) prefs.edit().putString("tv_mac", discoveredMac).apply()
 
-      // Query linked AV Hub /tv/status + /tv/telemetry whenever direct :47812 is unavailable OR personal root telemetry is enabled.
-      val needHubTv = cur.hubLinked && (health == null || ENABLE_PERSONAL_ROOT)
+      // Query linked AV Hub /tv/status + /tv/telemetry passively when direct :47812 is unavailable.
+      val needHubTv = cur.hubLinked && health == null
       var hubStatus: AvocStatus? = null
       var hubTelem: TelemetryState? = null
       var nextHubRoot = cur.hubRoot.copy(bridgeDirectOk = health != null)
       if (needHubTv) {
         val hubTriple = withContext(Dispatchers.IO) {
           val hs = client.hubGet(cur.hubUrl, cur.hubToken, "/tv/status", timeoutSec = 8L)
-          val ht = if (health == null || telem == null || ENABLE_PERSONAL_ROOT) {
+          val ht = if (health == null || telem == null) {
             client.hubGet(cur.hubUrl, cur.hubToken, "/tv/telemetry", timeoutSec = 6L)
           } else null
           var rootState = nextHubRoot
@@ -1004,155 +1000,6 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       }
       if (autoPair && health.tokenRequired != false && !health.paired && health.pairingOpen) {
         pairTv()
-      }
-    }
-  }
-
-  fun refreshHubRoot(force: Boolean = true) {
-    if (!ENABLE_PERSONAL_ROOT) return
-    val cur = _ui.value
-    if (cur.mode == ConnMode.DEMO) {
-      flash("Bridge & Root live (Demo)")
-      return
-    }
-    if (!cur.hubLinked) {
-      flash("Link your AV Hub in Quick Setup first")
-      return
-    }
-    viewModelScope.launch {
-      _ui.update { it.copy(busy = true) }
-      val q = if (force) "?refresh=1" else ""
-      val (rootState, parsedS, parsedT, err) = withContext(Dispatchers.IO) {
-        val hs = client.hubGet(cur.hubUrl, cur.hubToken, "/tv/status$q", timeoutSec = 20L)
-        val ht = client.hubGet(cur.hubUrl, cur.hubToken, "/tv/telemetry$q", timeoutSec = 8L)
-        var rs = cur.hubRoot
-        var s: AvocStatus? = null
-        var t: TelemetryState? = null
-        if (hs.ok) {
-          rs = LanRules.parseHubRootStatus(hs.body, rs)
-          if (rs.hubRootOk == true) {
-            s = runCatching { client.json.decodeFromJsonElement<AvocStatus>(hs.body).copy(ok = true) }.getOrNull()
-          }
-        } else {
-          rs = rs.copy(hubChecked = true, hubError = hs.error)
-        }
-        if (ht.ok) {
-          val tOk = (ht.body["ok"] as? JsonPrimitive)?.booleanOrNull == true
-          val tAvail = (ht.body["available"] as? JsonPrimitive)?.booleanOrNull ?: tOk
-          val devModeInt = (ht.body["devMode"] as? JsonPrimitive)?.intOrNull
-          rs = rs.copy(
-            hubTelemetryAvailable = tOk && tAvail,
-            devModeEnabled = devModeInt?.let { it == 1 } ?: rs.devModeEnabled,
-          )
-          if (tOk) t = runCatching { client.json.decodeFromJsonElement<TelemetryState>(ht.body) }.getOrNull()
-        }
-        listOf(rs, s, t, if (hs.ok) null else hs.error)
-      }
-      val rs = rootState as HubRootState
-      val ps = parsedS as? AvocStatus
-      val pt = parsedT as? TelemetryState
-      val msg = when {
-        err != null -> err as String
-        rs.hubRootOk == true -> "Hub Root LIVE (${rs.hubTransport ?: "ok"})"
-        else -> rs.hubError ?: "TV Root down — tap Reacquire Root"
-      }
-      _ui.update {
-        it.copy(
-          hubRoot = rs,
-          status = ps ?: it.status,
-          telemetry = pt ?: it.telemetry,
-          busy = false,
-          toast = msg,
-        )
-      }
-    }
-  }
-
-  fun wakeBridge() {
-    if (!ENABLE_PERSONAL_ROOT) return
-    val cur = _ui.value
-    if (cur.wakingBridge) return
-    if (cur.mode == ConnMode.DEMO) {
-      _ui.update { it.copy(hubRoot = DEMO_HUB_ROOT, toast = "Bridge :47812 awake (Demo)") }
-      return
-    }
-    if (!cur.hubLinked) {
-      flash("Link your AV Hub in Quick Setup to wake :47812")
-      return
-    }
-    viewModelScope.launch {
-      _ui.update { it.copy(wakingBridge = true, toast = "Waking :47812 bridge via Hub...") }
-      val r = withContext(Dispatchers.IO) {
-        client.hubAct(cur.hubUrl, cur.hubToken, "tv", "wake_bridge", JsonNull, timeoutSec = 35L)
-      }
-      val msg = if (r.ok) {
-        val already = (r.body["alreadyRunning"] as? JsonPrimitive)?.booleanOrNull == true
-        val healthy = (r.body["healthy"] as? JsonPrimitive)?.booleanOrNull == true
-        when {
-          already -> "Bridge :47812 already running"
-          healthy -> "Bridge :47812 woken & healthy"
-          else -> "Bridge :47812 launch sent — checking..."
-        }
-      } else {
-        r.error ?: "Wake bridge failed"
-      }
-      _ui.update { it.copy(wakingBridge = false, toast = msg) }
-      if (r.ok) {
-        delay(600)
-        refresh(silent = true)
-      }
-    }
-  }
-
-  fun reacquireRoot() {
-    if (!ENABLE_PERSONAL_ROOT) return
-    val cur = _ui.value
-    if (cur.acquiringRoot) return
-    if (cur.mode == ConnMode.DEMO) {
-      _ui.update { it.copy(hubRoot = DEMO_HUB_ROOT, toast = "TV Root acquired (Demo)") }
-      return
-    }
-    if (!cur.hubLinked) {
-      flash("Link your AV Hub in Quick Setup to reacquire root")
-      return
-    }
-    viewModelScope.launch {
-      _ui.update { it.copy(acquiringRoot = true, toast = "Reacquiring TV root via Hub...") }
-      val r = withContext(Dispatchers.IO) {
-        client.hubAct(cur.hubUrl, cur.hubToken, "tv", "root", JsonNull, timeoutSec = 95L)
-      }
-      val msg = if (r.ok) "TV Root acquired" else (r.error ?: "Root reacquire failed")
-      _ui.update { it.copy(acquiringRoot = false, toast = msg) }
-      if (r.ok) {
-        delay(500)
-        refresh(silent = true)
-      }
-    }
-  }
-
-  fun coldRestartTv() {
-    if (!ENABLE_PERSONAL_ROOT) return
-    val cur = _ui.value
-    if (cur.restartingTv) return
-    if (cur.mode == ConnMode.DEMO) {
-      flash("Cold restart sent (Demo)")
-      return
-    }
-    if (!cur.hubLinked) {
-      flash("Link your AV Hub in Quick Setup for Cold Restart")
-      return
-    }
-    viewModelScope.launch {
-      _ui.update { it.copy(restartingTv = true, toast = "Holding Power ~6s for cold TV reboot...") }
-      val r = withContext(Dispatchers.IO) {
-        client.hubAct(cur.hubUrl, cur.hubToken, "tv", "restart", JsonNull, timeoutSec = 20L)
-      }
-      _ui.update {
-        it.copy(
-          restartingTv = false,
-          mode = if (r.ok) ConnMode.STANDBY else it.mode,
-          toast = if (r.ok) "TV cold restart triggered" else (r.error ?: "Cold restart failed"),
-        )
       }
     }
   }

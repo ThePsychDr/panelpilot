@@ -1,18 +1,5 @@
 import Foundation
 
-/// Compile-time gate for optional hub-managed bridge controls and Dev Mode IP presets.
-/// Public builds keep this `false` so no personal host presets or root controls are exposed.
-let enablePersonalRoot = false
-
-struct DevIpPreset: Identifiable, Sendable {
-    var id: String { ip }
-    let label: String
-    let shortLabel: String
-    let ip: String
-}
-
-let devModeIpPresets: [DevIpPreset] = []
-
 struct HubRootState: Sendable {
     var bridgeDirectOk: Bool = false
     var hubChecked: Bool = false

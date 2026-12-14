@@ -72,8 +72,6 @@ import dev.thepsychdr.panelpilot.PaletteOverrides
 import dev.thepsychdr.panelpilot.PanelLayout
 import dev.thepsychdr.panelpilot.PanelPilotUiState
 import dev.thepsychdr.panelpilot.PanelPilotViewModel
-import dev.thepsychdr.panelpilot.net.DEV_MODE_IP_PRESETS
-import dev.thepsychdr.panelpilot.net.ENABLE_PERSONAL_ROOT
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -483,8 +481,6 @@ fun PanelPilotApp(vm: PanelPilotViewModel) {
         onPair = { vm.pairTv() },
         onPairRemote = { vm.pairSamsungRemote(it) },
         onOpenDevMode = { vm.openTvDevMode(it) },
-        onWakeBridge = { vm.wakeBridge() },
-        onReacquireRoot = { vm.reacquireRoot() },
       )
     }
   }
@@ -932,51 +928,6 @@ private fun RoomDeck(ui: PanelPilotUiState, vm: PanelPilotViewModel, onOpenConne
       }
     }
 
-    // 6a. Personal AVOC Bridge & Root Quick Controls (stripped when ENABLE_PERSONAL_ROOT = false)
-    if (ENABLE_PERSONAL_ROOT) {
-      val hr = ui.hubRoot
-      val rootOk = ui.mode == ConnMode.DEMO || hr.hubRootOk == true
-      val bridgeOk = ui.mode == ConnMode.DEMO || hr.bridgeLive
-      val badge = hr.summaryBadge(hubLinked = ui.hubLinked, isDemo = ui.mode == ConnMode.DEMO)
-      val badgeColor = when {
-        rootOk && bridgeOk -> th.green
-        bridgeOk || rootOk -> th.accentSecondary
-        else -> th.red
-      }
-      ControlBlock(
-        label = "BRIDGE & ROOT (:47812)",
-        rightLabel = badge,
-        rightColor = badgeColor,
-      ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          DeckKey(
-            text = if (ui.wakingBridge) "WAKING..." else "WAKE :47812",
-            active = !bridgeOk && ui.canControlHub && !ui.wakingBridge,
-            enabled = ui.canControlHub && !ui.wakingBridge,
-            compact = true,
-            accentOverride = if (bridgeOk) th.green else th.accentSecondary,
-            modifier = Modifier.weight(1f),
-            onClick = {
-              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-              vm.wakeBridge()
-            },
-          )
-          DeckKey(
-            text = if (ui.acquiringRoot) "ROOTING..." else "RE-ROOT TV",
-            active = hr.hubRootOk == false && ui.canControlHub && !ui.acquiringRoot,
-            enabled = ui.canControlHub && !ui.acquiringRoot,
-            compact = true,
-            accentOverride = if (rootOk) th.accent else th.red,
-            modifier = Modifier.weight(1f),
-            onClick = {
-              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-              vm.reacquireRoot()
-            },
-          )
-        }
-      }
-    }
-
     // 3. Movie Mode Prominent Gold CTA
     Box(
       modifier = Modifier
@@ -1147,51 +1098,6 @@ private fun RoomDeck(ui: PanelPilotUiState, vm: PanelPilotViewModel, onOpenConne
             val next = if (s.hgigMode == 1) 0 else 1
             vm.setAvoc("HGiG", if (next == 1) "On" else "Off", "SetHgigMode", listOf(0, next)) { it.copy(hgigMode = next) }
           }
-        }
-      }
-    }
-
-    // 6a. Personal AVOC Bridge & Root Quick Controls (stripped when ENABLE_PERSONAL_ROOT = false)
-    if (ENABLE_PERSONAL_ROOT) {
-      val hr = ui.hubRoot
-      val rootOk = ui.mode == ConnMode.DEMO || hr.hubRootOk == true
-      val bridgeOk = ui.mode == ConnMode.DEMO || hr.bridgeLive
-      val badge = hr.summaryBadge(hubLinked = ui.hubLinked, isDemo = ui.mode == ConnMode.DEMO)
-      val badgeColor = when {
-        rootOk && bridgeOk -> th.green
-        bridgeOk || rootOk -> th.accentSecondary
-        else -> th.red
-      }
-      ControlBlock(
-        label = "BRIDGE & ROOT (:47812)",
-        rightLabel = badge,
-        rightColor = badgeColor,
-      ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          DeckKey(
-            text = if (ui.wakingBridge) "WAKING..." else "WAKE :47812",
-            active = !bridgeOk && ui.canControlHub && !ui.wakingBridge,
-            enabled = ui.canControlHub && !ui.wakingBridge,
-            compact = true,
-            accentOverride = if (bridgeOk) th.green else th.accentSecondary,
-            modifier = Modifier.weight(1f),
-            onClick = {
-              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-              vm.wakeBridge()
-            },
-          )
-          DeckKey(
-            text = if (ui.acquiringRoot) "ROOTING..." else "RE-ROOT TV",
-            active = hr.hubRootOk == false && ui.canControlHub && !ui.acquiringRoot,
-            enabled = ui.canControlHub && !ui.acquiringRoot,
-            compact = true,
-            accentOverride = if (rootOk) th.accent else th.red,
-            modifier = Modifier.weight(1f),
-            onClick = {
-              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-              vm.reacquireRoot()
-            },
-          )
         }
       }
     }
@@ -1888,106 +1794,6 @@ private fun HealthAndHubScreen(
       .verticalScroll(rememberScrollState()),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    // Personal AVOC Bridge & Root Control (stripped when ENABLE_PERSONAL_ROOT = false)
-    if (ENABLE_PERSONAL_ROOT) {
-      val th = LocalTheme.current
-      val haptic = LocalHapticFeedback.current
-      val hr = ui.hubRoot
-      val isDemo = ui.mode == ConnMode.DEMO
-      val rootOk = isDemo || hr.hubRootOk == true
-      val bridgeOk = isDemo || hr.bridgeLive
-      val badge = hr.summaryBadge(hubLinked = ui.hubLinked, isDemo = isDemo)
-      val badgeColor = when {
-        rootOk && bridgeOk -> th.green
-        bridgeOk || rootOk -> th.accentSecondary
-        else -> th.red
-      }
-      ControlBlock(
-        label = "AVOC BRIDGE & ROOT CONTROL",
-        rightLabel = badge,
-        rightColor = badgeColor,
-      ) {
-        val bridgeRows = buildList {
-          add("Direct Bridge (:47812)" to if (isDemo) "LIVE (DEMO)" else if (hr.bridgeDirectOk) "LIVE (${ui.health.app ?: "kdbus"})" else "STANDBY / LAN")
-          add("Hub Root (/tv/status)" to when {
-            isDemo -> "LIVE (DEMO)"
-            !ui.hubLinked -> "HUB UNLINKED"
-            hr.hubRootOk == true -> "LIVE"
-            hr.hubRootOk == false -> "DOWN — TAP RE-ROOT"
-            else -> "CHECKING..."
-          })
-          add("Hub Transport" to when {
-            isDemo -> "tv_http (:47812)"
-            hr.hubTransport == "tv_http" -> "tv_http (:47812)"
-            hr.hubTransport != null -> hr.hubTransport
-            hr.hubTelemetryAvailable -> "tv_http (:47812)"
-            else -> "--"
-          })
-          hr.hubLatencyMs?.let { add("Hub Bridge Latency" to "${it}ms") }
-          add("Dev Mode / Host IP" to "${if (hr.devModeEnabled == true) "ON" else if (hr.devModeEnabled == false) "OFF" else "--"} · ${t.devIp ?: "UNSET"}")
-          hr.hubError?.let { add("Last Hub Note" to it.take(44)) }
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-          bridgeRows.forEach { (k, v) ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-              Text(k, color = InkMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-              Text(v, color = InkPrimary, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-          }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          DeckKey(
-            text = if (ui.wakingBridge) "WAKING..." else "WAKE BRIDGE (:47812)",
-            active = !bridgeOk && ui.canControlHub && !ui.wakingBridge,
-            enabled = ui.canControlHub && !ui.wakingBridge,
-            compact = true,
-            accentOverride = th.accentSecondary,
-            modifier = Modifier.weight(1f),
-            onClick = {
-              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-              vm.wakeBridge()
-            },
-          )
-          DeckKey(
-            text = if (ui.acquiringRoot) "ROOTING..." else "REACQUIRE ROOT",
-            active = hr.hubRootOk == false && ui.canControlHub && !ui.acquiringRoot,
-            enabled = ui.canControlHub && !ui.acquiringRoot,
-            compact = true,
-            accentOverride = if (rootOk) th.accent else th.red,
-            modifier = Modifier.weight(1f),
-            onClick = {
-              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-              vm.reacquireRoot()
-            },
-          )
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          DeckKey(
-            text = "REFRESH ROOT",
-            active = false,
-            enabled = ui.canControlHub && !ui.busy,
-            compact = true,
-            modifier = Modifier.weight(1f),
-            onClick = { vm.refreshHubRoot(force = true) },
-          )
-          DeckKey(
-            text = if (ui.restartingTv) "REBOOTING..." else "COLD RESTART TV",
-            active = false,
-            enabled = ui.canControlHub && !ui.restartingTv,
-            compact = true,
-            accentOverride = th.red,
-            modifier = Modifier.weight(1f),
-            onClick = {
-              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-              vm.coldRestartTv()
-            },
-          )
-        }
-      }
-    }
-
     // Live On-Screen Picture Engine (100% No-Root AVOC + :8001 REST)
     val s = ui.status
     ControlBlock(
@@ -1995,17 +1801,20 @@ private fun HealthAndHubScreen(
       rightLabel = if (s.ok) s.hdrLabel() else "OFF",
       rightColor = if (s.isHdrActive()) SignalAmber else SignalGreen,
     ) {
-      val sigRows = listOf(
-        "TV Model / Power" to "${ui.tvModel.ifBlank { "Samsung Tizen" }} · ${ui.tvPowerState.ifBlank { ui.mode.name }}",
-        "Signal / HDR" to "${s.hdrLabel()} (hdrStatus=${s.hdrStatus ?: "-"}, type=${s.hdrType ?: "-"})",
-        "Picture Mode" to s.shortModeLabel(),
-        "PC / Input Signal+" to "${if (s.pcMode == 1 || s.hdmiDeviceType == 17) "PC 4:4:4" else "Video"} · UHD+ ${if (s.uhdColorMode == 1) "ON" else "OFF"}",
-        "Low Lag / Real Game" to "${if (s.lowInputLag == 1) "LOW LAG" else "STD"} · ${if (s.realGameMode == 1) "GAME ON" else "OFF"}",
-        "Color Space / Tone" to "${s.colorSpaceLabel()} · ${s.colorToneLabel()}",
-        "Bright / Contrast / Sharp" to "${s.brightness ?: "-"} / ${s.contrast ?: "-"} / ${s.sharpness ?: "-"}",
-        "Gamma / DynCon / BlkEq" to "${s.gamma ?: "-"} / ${s.dynamicContrast ?: "-"} / ${s.dynamicBlackEq ?: "-"}",
-        "Motion / Filmmaker Auto" to "AMP ${s.autoMotionPlus ?: "-"} · SMC ${s.smcOnOff ?: "-"} · FMM ${s.filmmakerAuto ?: "-"}",
-      )
+      val sigRows = buildList {
+        add("TV Model / Power" to "${ui.tvModel.ifBlank { "Samsung Tizen" }} · ${ui.tvPowerState.ifBlank { ui.mode.name }}")
+        if (ui.hubLinked) {
+          add("Hub Bridge Status" to ui.hubRoot.summaryBadge(hubLinked = true, isDemo = ui.mode == ConnMode.DEMO))
+        }
+        add("Signal / HDR" to "${s.hdrLabel()} (hdrStatus=${s.hdrStatus ?: "-"}, type=${s.hdrType ?: "-"})")
+        add("Picture Mode" to s.shortModeLabel())
+        add("PC / Input Signal+" to "${if (s.pcMode == 1 || s.hdmiDeviceType == 17) "PC 4:4:4" else "Video"} · UHD+ ${if (s.uhdColorMode == 1) "ON" else "OFF"}")
+        add("Low Lag / Real Game" to "${if (s.lowInputLag == 1) "LOW LAG" else "STD"} · ${if (s.realGameMode == 1) "GAME ON" else "OFF"}")
+        add("Color Space / Tone" to "${s.colorSpaceLabel()} · ${s.colorToneLabel()}")
+        add("Bright / Contrast / Sharp" to "${s.brightness ?: "-"} / ${s.contrast ?: "-"} / ${s.sharpness ?: "-"}")
+        add("Gamma / DynCon / BlkEq" to "${s.gamma ?: "-"} / ${s.dynamicContrast ?: "-"} / ${s.dynamicBlackEq ?: "-"}")
+        add("Motion / Filmmaker Auto" to "AMP ${s.autoMotionPlus ?: "-"} · SMC ${s.smcOnOff ?: "-"} · FMM ${s.filmmakerAuto ?: "-"}")
+      }
       Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         sigRows.forEach { (k, v) ->
           Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -2074,26 +1883,6 @@ private fun HealthAndHubScreen(
 
     // Developer Mode IP
     ControlBlock(label = "DEVELOPER MODE IP", rightLabel = t.devIp ?: "UNSET") {
-      val devIpWritable = ui.canWrite || (ENABLE_PERSONAL_ROOT && ui.hubLinked)
-      if (ENABLE_PERSONAL_ROOT) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          DEV_MODE_IP_PRESETS.forEach { preset ->
-            val selected = t.devIp?.trim() == preset.ip
-            DeckKey(
-              text = preset.shortLabel,
-              active = selected,
-              enabled = devIpWritable,
-              compact = true,
-              modifier = Modifier.weight(1f),
-              onClick = {
-                devIpInput = preset.ip
-                vm.setDevIp(preset.ip)
-              },
-            )
-          }
-        }
-        Spacer(Modifier.height(8.dp))
-      }
       OutlinedTextField(
         value = devIpInput,
         onValueChange = { devIpInput = it },
@@ -2112,22 +1901,20 @@ private fun HealthAndHubScreen(
         DeckKey(
           text = "SAVE IP",
           active = false,
-          enabled = devIpWritable,
+          enabled = ui.canWrite,
           modifier = Modifier.weight(1f),
           onClick = { vm.setDevIp(devIpInput) },
         )
-        if (!ENABLE_PERSONAL_ROOT) {
-          DeckKey(
-            text = "127.0.0.1",
-            active = false,
-            enabled = ui.canWrite,
-            modifier = Modifier.weight(1f),
-            onClick = {
-              devIpInput = "127.0.0.1"
-              vm.setDevIp("127.0.0.1")
-            },
-          )
-        }
+        DeckKey(
+          text = "127.0.0.1",
+          active = false,
+          enabled = ui.canWrite,
+          modifier = Modifier.weight(1f),
+          onClick = {
+            devIpInput = "127.0.0.1"
+            vm.setDevIp("127.0.0.1")
+          },
+        )
       }
     }
 
@@ -2198,8 +1985,6 @@ private fun ConnectDialog(
   onPair: () -> Unit,
   onPairRemote: (String) -> Unit,
   onOpenDevMode: (String) -> Unit,
-  onWakeBridge: () -> Unit,
-  onReacquireRoot: () -> Unit,
 ) {
   val th = LocalTheme.current
   var ip by remember { mutableStateOf(ui.tvIp) }
@@ -2412,41 +2197,6 @@ private fun ConnectDialog(
             modifier = Modifier.fillMaxWidth(),
             onClick = onPair,
           )
-        }
-        if (ENABLE_PERSONAL_ROOT) {
-          val hr = ui.hubRoot
-          val badge = hr.summaryBadge(hubLinked = ui.hubLinked, isDemo = ui.mode == ConnMode.DEMO)
-          val badgeColor = when {
-            (ui.mode == ConnMode.DEMO || (hr.bridgeLive && hr.hubRootOk == true)) -> th.green
-            hr.bridgeLive || hr.hubRootOk == true -> th.accentSecondary
-            else -> th.red
-          }
-          ControlBlock(
-            label = "BRIDGE & ROOT RECOVERY",
-            rightLabel = badge,
-            rightColor = badgeColor,
-          ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              DeckKey(
-                text = if (ui.wakingBridge) "WAKING..." else "WAKE :47812",
-                active = !hr.bridgeLive && ui.canControlHub && !ui.wakingBridge,
-                enabled = ui.canControlHub && !ui.wakingBridge,
-                compact = true,
-                accentOverride = th.accentSecondary,
-                modifier = Modifier.weight(1f),
-                onClick = onWakeBridge,
-              )
-              DeckKey(
-                text = if (ui.acquiringRoot) "ROOTING..." else "REACQUIRE ROOT",
-                active = hr.hubRootOk == false && ui.canControlHub && !ui.acquiringRoot,
-                enabled = ui.canControlHub && !ui.acquiringRoot,
-                compact = true,
-                accentOverride = if (hr.hubRootOk == true) th.accent else th.red,
-                modifier = Modifier.weight(1f),
-                onClick = onReacquireRoot,
-              )
-            }
-          }
         }
         ControlBlock(
           label = "TV REMOTE (:8002) & DEV MODE",

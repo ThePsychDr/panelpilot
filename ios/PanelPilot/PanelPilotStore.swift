@@ -41,9 +41,6 @@ final class PanelPilotStore {
     var streamBox: StreamBoxState = .demo
     var roomHeat: RoomHeatState = .demo
     var hubRoot: HubRootState = .demo
-    var wakingBridge: Bool = false
-    var acquiringRoot: Bool = false
-    var restartingTv: Bool = false
 
     private var toastTask: Task<Void, Never>?
     private var loopsStarted = false
@@ -196,7 +193,7 @@ final class PanelPilotStore {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
                 guard let self else { return }
-                if self.mode == .live && (!self.tvIp.isEmpty || self.hubLinked) && !self.busy && !self.wsPairing && !self.wakingBridge && !self.acquiringRoot {
+                if self.mode == .live && (!self.tvIp.isEmpty || self.hubLinked) && !self.busy && !self.wsPairing {
                     await self.refresh(silent: true)
                 }
             }
@@ -774,7 +771,7 @@ final class PanelPilotStore {
 
         var hubStatus: AvocStatus? = nil
         var hubTelem: TelemetryState? = nil
-        if hubLinked && (!directOk || enablePersonalRoot) {
+        if hubLinked && !directOk {
             async let hubStat = client.hubGet(baseUrl: hubUrl, token: hubToken, path: "/tv/status", timeoutSec: 8)
             async let hubTel = client.hubGet(baseUrl: hubUrl, token: hubToken, path: "/tv/telemetry", timeoutSec: 6)
             let (hs, ht) = await (hubStat, hubTel)
@@ -845,139 +842,6 @@ final class PanelPilotStore {
 
         if autoPair && decodedHealth.tokenRequired != false && !decodedHealth.paired && decodedHealth.pairingOpen {
             await pairTv()
-        }
-    }
-
-    func refreshHubRoot(force: Bool = true) {
-        guard enablePersonalRoot else { return }
-        if mode == .demo {
-            flash("Bridge & Root live (Demo)")
-            return
-        }
-        guard hubLinked else {
-            flash("Link your AV Hub in Quick Setup first")
-            return
-        }
-        Task {
-            busy = true
-            let q = force ? "?refresh=1" : ""
-            async let hsTask = client.hubGet(baseUrl: hubUrl, token: hubToken, path: "/tv/status\(q)", timeoutSec: 20)
-            async let htTask = client.hubGet(baseUrl: hubUrl, token: hubToken, path: "/tv/telemetry\(q)", timeoutSec: 8)
-            let (hs, ht) = await (hsTask, htTask)
-            var nextRoot = hubRoot
-            if hs.ok, let obj = (try? JSONSerialization.jsonObject(with: hs.data)) as? [String: Any] {
-                nextRoot = LanRules.parseHubRootStatus(obj, base: nextRoot)
-                if nextRoot.hubRootOk == true, var decoded = try? JSONDecoder().decode(AvocStatus.self, from: hs.data) {
-                    decoded.ok = true
-                    status = decoded
-                }
-            } else {
-                nextRoot.hubChecked = true
-                nextRoot.hubError = hs.error
-            }
-            if ht.ok, let obj = (try? JSONSerialization.jsonObject(with: ht.data)) as? [String: Any] {
-                let tOk = (obj["ok"] as? Bool) == true
-                let tAvail = (obj["available"] as? Bool) ?? tOk
-                nextRoot.hubTelemetryAvailable = tOk && tAvail
-                if let dm = obj["devMode"] as? Int { nextRoot.devModeEnabled = (dm == 1) }
-                if tOk, let t = try? JSONDecoder().decode(TelemetryState.self, from: ht.data) {
-                    telemetry = t
-                }
-            }
-            hubRoot = nextRoot
-            busy = false
-            if !hs.ok {
-                flash(hs.error ?? "Hub status check failed")
-            } else if nextRoot.hubRootOk == true {
-                flash("Hub Root LIVE (\(nextRoot.hubTransport ?? "ok"))")
-            } else {
-                flash(nextRoot.hubError ?? "TV Root down — tap Reacquire Root")
-            }
-        }
-    }
-
-    func wakeBridge() {
-        guard enablePersonalRoot, !wakingBridge else { return }
-        if mode == .demo {
-            hubRoot = .demo
-            flash("Bridge :47812 awake (Demo)")
-            return
-        }
-        guard hubLinked else {
-            flash("Link your AV Hub in Quick Setup to wake :47812")
-            return
-        }
-        Task {
-            wakingBridge = true
-            toast = "Waking :47812 bridge via Hub..."
-            let r = await client.hubAct(baseUrl: hubUrl, token: hubToken, device: "tv", action: "wake_bridge", value: nil, timeoutSec: 35)
-            wakingBridge = false
-            if r.ok {
-                let obj = (try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any]
-                let already = (obj?["alreadyRunning"] as? Bool) == true
-                let healthy = (obj?["healthy"] as? Bool) == true
-                if already {
-                    flash("Bridge :47812 already running")
-                } else if healthy {
-                    flash("Bridge :47812 woken & healthy")
-                } else {
-                    flash("Bridge :47812 launch sent — checking...")
-                }
-                try? await Task.sleep(nanoseconds: 600_000_000)
-                await refresh(silent: true)
-            } else {
-                flash(r.error ?? "Wake bridge failed")
-            }
-        }
-    }
-
-    func reacquireRoot() {
-        guard enablePersonalRoot, !acquiringRoot else { return }
-        if mode == .demo {
-            hubRoot = .demo
-            flash("TV Root acquired (Demo)")
-            return
-        }
-        guard hubLinked else {
-            flash("Link your AV Hub in Quick Setup to reacquire root")
-            return
-        }
-        Task {
-            acquiringRoot = true
-            toast = "Reacquiring TV root via Hub..."
-            let r = await client.hubAct(baseUrl: hubUrl, token: hubToken, device: "tv", action: "root", value: nil, timeoutSec: 95)
-            acquiringRoot = false
-            if r.ok {
-                flash("TV Root acquired")
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                await refresh(silent: true)
-            } else {
-                flash(r.error ?? "Root reacquire failed")
-            }
-        }
-    }
-
-    func coldRestartTv() {
-        guard enablePersonalRoot, !restartingTv else { return }
-        if mode == .demo {
-            flash("Cold restart sent (Demo)")
-            return
-        }
-        guard hubLinked else {
-            flash("Link your AV Hub in Quick Setup for Cold Restart")
-            return
-        }
-        Task {
-            restartingTv = true
-            toast = "Holding Power ~6s for cold TV reboot..."
-            let r = await client.hubAct(baseUrl: hubUrl, token: hubToken, device: "tv", action: "restart", value: nil, timeoutSec: 20)
-            restartingTv = false
-            if r.ok {
-                mode = .standby
-                flash("TV cold restart triggered")
-            } else {
-                flash(r.error ?? "Cold restart failed")
-            }
         }
     }
 

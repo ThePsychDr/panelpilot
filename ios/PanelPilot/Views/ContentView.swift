@@ -93,49 +93,6 @@ private struct TabContainer<Content: View>: View {
             }
         }
     }
-
-    private var roomBridgeRootCard: some View {
-        let hr = store.hubRoot
-        let isDemo = store.mode == .demo
-        let rootOk = isDemo || hr.hubRootOk == true
-        let bridgeOk = isDemo || hr.bridgeLive
-        let badge = hr.summaryBadge(hubLinked: store.hubLinked, isDemo: isDemo)
-        let badgeColor: Color = (rootOk && bridgeOk) ? theme.green : ((bridgeOk || rootOk) ? theme.accentSecondary : theme.red)
-
-        return PanelCard(
-            theme: theme,
-            title: "Bridge & Root (:47812)",
-            icon: "bolt.shield.fill",
-            accentOverride: badgeColor,
-            trailing: badge,
-            trailingColor: badgeColor
-        ) {
-            HStack(spacing: 6) {
-                PillKey(
-                    theme: theme,
-                    title: store.wakingBridge ? "Waking..." : "Wake :47812",
-                    active: !bridgeOk && store.canControlHub && !store.wakingBridge,
-                    enabled: store.canControlHub && !store.wakingBridge,
-                    compact: true,
-                    accentOverride: bridgeOk ? theme.green : theme.accentSecondary
-                ) {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    store.wakeBridge()
-                }
-                PillKey(
-                    theme: theme,
-                    title: store.acquiringRoot ? "Rooting..." : "Re-Root TV",
-                    active: hr.hubRootOk == false && store.canControlHub && !store.acquiringRoot,
-                    enabled: store.canControlHub && !store.acquiringRoot,
-                    compact: true,
-                    accentOverride: rootOk ? theme.accent : theme.red
-                ) {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    store.reacquireRoot()
-                }
-            }
-        }
-    }
 }
 
 private struct TopHeaderBar: View {
@@ -272,11 +229,6 @@ struct RoomDeckView: View {
 
             // 5. TV Quick Card (sky blue accent, HDMI 1-4 + quick Picture/Game/HDR strip)
             roomTvCard
-
-            // 5a. Personal AVOC Bridge & Root Quick Controls (stripped when enablePersonalRoot = false)
-            if enablePersonalRoot {
-                roomBridgeRootCard
-            }
 
             // 5b. Modular Room Heat Card (off by default for public/TV-only; toggleable in Quick Setup)
             if store.enableRoomHeat {
@@ -582,48 +534,6 @@ struct RoomDeckView: View {
         }
     }
 
-    private var roomBridgeRootCard: some View {
-        let hr = store.hubRoot
-        let isDemo = store.mode == .demo
-        let rootOk = isDemo || hr.hubRootOk == true
-        let bridgeOk = isDemo || hr.bridgeLive
-        let badge = hr.summaryBadge(hubLinked: store.hubLinked, isDemo: isDemo)
-        let badgeColor: Color = (rootOk && bridgeOk) ? theme.green : ((bridgeOk || rootOk) ? theme.accentSecondary : theme.red)
-
-        return PanelCard(
-            theme: theme,
-            title: "Bridge & Root (:47812)",
-            icon: "bolt.shield.fill",
-            accentOverride: badgeColor,
-            trailing: badge,
-            trailingColor: badgeColor
-        ) {
-            HStack(spacing: 6) {
-                PillKey(
-                    theme: theme,
-                    title: store.wakingBridge ? "Waking..." : "Wake :47812",
-                    active: !bridgeOk && store.canControlHub && !store.wakingBridge,
-                    enabled: store.canControlHub && !store.wakingBridge,
-                    compact: true,
-                    accentOverride: bridgeOk ? theme.green : theme.accentSecondary
-                ) {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    store.wakeBridge()
-                }
-                PillKey(
-                    theme: theme,
-                    title: store.acquiringRoot ? "Rooting..." : "Re-Root TV",
-                    active: hr.hubRootOk == false && store.canControlHub && !store.acquiringRoot,
-                    enabled: store.canControlHub && !store.acquiringRoot,
-                    compact: true,
-                    accentOverride: rootOk ? theme.accent : theme.red
-                ) {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    store.reacquireRoot()
-                }
-            }
-        }
-    }
 }
 
 private struct RoomChainStrip: View {
@@ -1043,48 +953,6 @@ struct RemoteDeckView: View {
         }
     }
 
-    private var roomBridgeRootCard: some View {
-        let hr = store.hubRoot
-        let isDemo = store.mode == .demo
-        let rootOk = isDemo || hr.hubRootOk == true
-        let bridgeOk = isDemo || hr.bridgeLive
-        let badge = hr.summaryBadge(hubLinked: store.hubLinked, isDemo: isDemo)
-        let badgeColor: Color = (rootOk && bridgeOk) ? theme.green : ((bridgeOk || rootOk) ? theme.accentSecondary : theme.red)
-
-        return PanelCard(
-            theme: theme,
-            title: "Bridge & Root (:47812)",
-            icon: "bolt.shield.fill",
-            accentOverride: badgeColor,
-            trailing: badge,
-            trailingColor: badgeColor
-        ) {
-            HStack(spacing: 6) {
-                PillKey(
-                    theme: theme,
-                    title: store.wakingBridge ? "Waking..." : "Wake :47812",
-                    active: !bridgeOk && store.canControlHub && !store.wakingBridge,
-                    enabled: store.canControlHub && !store.wakingBridge,
-                    compact: true,
-                    accentOverride: bridgeOk ? theme.green : theme.accentSecondary
-                ) {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    store.wakeBridge()
-                }
-                PillKey(
-                    theme: theme,
-                    title: store.acquiringRoot ? "Rooting..." : "Re-Root TV",
-                    active: hr.hubRootOk == false && store.canControlHub && !store.acquiringRoot,
-                    enabled: store.canControlHub && !store.acquiringRoot,
-                    compact: true,
-                    accentOverride: rootOk ? theme.accent : theme.red
-                ) {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    store.reacquireRoot()
-                }
-            }
-        }
-    }
 }
 
 // MARK: - Health & Hub Tab
@@ -1100,88 +968,12 @@ struct HealthHubView: View {
         let s = store.status
 
         VStack(spacing: theme.airyCards ? 10 : 9) {
-            if enablePersonalRoot {
-                let hr = store.hubRoot
-                let isDemo = store.mode == .demo
-                let rootOk = isDemo || hr.hubRootOk == true
-                let bridgeOk = isDemo || hr.bridgeLive
-                let badge = hr.summaryBadge(hubLinked: store.hubLinked, isDemo: isDemo)
-                let badgeColor: Color = (rootOk && bridgeOk) ? theme.green : ((bridgeOk || rootOk) ? theme.accentSecondary : theme.red)
-
-                PanelCard(
-                    theme: theme,
-                    title: "AVOC Bridge & Root Control",
-                    icon: "bolt.shield.fill",
-                    accentOverride: badgeColor,
-                    trailing: badge,
-                    trailingColor: badgeColor
-                ) {
-                    VStack(spacing: 8) {
-                        VStack(spacing: 5) {
-                            row("Direct Bridge (:47812)", isDemo ? "LIVE (DEMO)" : (hr.bridgeDirectOk ? "LIVE (\(store.health.app ?? "kdbus"))" : "STANDBY / LAN"))
-                            row("Hub Root (/tv/status)", isDemo ? "LIVE (DEMO)" : (!store.hubLinked ? "HUB UNLINKED" : (hr.hubRootOk == true ? "LIVE" : (hr.hubRootOk == false ? "DOWN — TAP RE-ROOT" : "CHECKING..."))))
-                            row("Hub Transport", isDemo ? "tv_http (:47812)" : (hr.hubTransport == "tv_http" ? "tv_http (:47812)" : (hr.hubTransport ?? (hr.hubTelemetryAvailable ? "tv_http (:47812)" : "--"))))
-                            if let ms = hr.hubLatencyMs {
-                                row("Hub Bridge Latency", "\(ms)ms")
-                            }
-                            row("Dev Mode / Host IP", "\(hr.devModeEnabled == true ? "ON" : (hr.devModeEnabled == false ? "OFF" : "--")) · \(t.devIp ?? "UNSET")")
-                            if let err = hr.hubError, !err.isEmpty {
-                                row("Last Hub Note", String(err.prefix(44)))
-                            }
-                        }
-
-                        HStack(spacing: 6) {
-                            PillKey(
-                                theme: theme,
-                                title: store.wakingBridge ? "Waking..." : "Wake Bridge (:47812)",
-                                active: !bridgeOk && store.canControlHub && !store.wakingBridge,
-                                enabled: store.canControlHub && !store.wakingBridge,
-                                compact: true,
-                                accentOverride: theme.accentSecondary
-                            ) {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                store.wakeBridge()
-                            }
-                            PillKey(
-                                theme: theme,
-                                title: store.acquiringRoot ? "Rooting..." : "Reacquire Root",
-                                active: hr.hubRootOk == false && store.canControlHub && !store.acquiringRoot,
-                                enabled: store.canControlHub && !store.acquiringRoot,
-                                compact: true,
-                                accentOverride: rootOk ? theme.accent : theme.red
-                            ) {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                store.reacquireRoot()
-                            }
-                        }
-
-                        HStack(spacing: 6) {
-                            PillKey(
-                                theme: theme,
-                                title: "Refresh Root",
-                                enabled: store.canControlHub && !store.busy,
-                                compact: true
-                            ) {
-                                store.refreshHubRoot(force: true)
-                            }
-                            PillKey(
-                                theme: theme,
-                                title: store.restartingTv ? "Rebooting..." : "Cold Restart TV",
-                                enabled: store.canControlHub && !store.restartingTv,
-                                compact: true,
-                                accentOverride: theme.red
-                            ) {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                store.coldRestartTv()
-                            }
-                        }
-                    }
-                }
-            }
-
             PanelCard(theme: theme, title: "On-Screen Signal (No-Root AVOC)", icon: "waveform.path.ecg", trailing: s.ok ? s.hdrLabel : "OFF", trailingColor: s.isHdrActive ? theme.accentSecondary : theme.green) {
                 VStack(spacing: 5) {
                     row("TV Model / Power", "\(store.tvModel.isEmpty ? "Samsung Tizen" : store.tvModel) · \(store.tvPowerState.isEmpty ? store.mode.rawValue.uppercased() : store.tvPowerState)")
+                    if store.hubLinked {
+                        row("Hub Bridge Status", store.hubRoot.summaryBadge(hubLinked: true, isDemo: store.mode == .demo))
+                    }
                     row("Signal / HDR", "\(s.hdrLabel) (status=\(s.hdrStatus.map(String.init) ?? "-"), type=\(s.hdrType.map(String.init) ?? "-"))")
                     row("Picture Mode", s.shortModeLabel)
                     row("PC / Input Signal+", "\((s.pcMode == 1 || s.hdmiDeviceType == 17) ? "PC 4:4:4" : "Video") · UHD+ \(s.uhdColorMode == 1 ? "ON" : "OFF")")
@@ -1227,19 +1019,7 @@ struct HealthHubView: View {
             }
 
             PanelCard(theme: theme, title: "Developer Mode IP", icon: "terminal.fill", trailing: t.devIp ?? "UNSET") {
-                let devIpWritable = store.canWrite || (enablePersonalRoot && store.hubLinked)
                 VStack(spacing: 8) {
-                    if enablePersonalRoot {
-                        HStack(spacing: 6) {
-                            ForEach(devModeIpPresets) { preset in
-                                let selected = t.devIp?.trimmingCharacters(in: .whitespacesAndNewlines) == preset.ip
-                                PillKey(theme: theme, title: preset.shortLabel, active: selected, enabled: devIpWritable, compact: true) {
-                                    devIpInput = preset.ip
-                                    store.setDevIp(preset.ip)
-                                }
-                            }
-                        }
-                    }
                     TextField("192.168.x.x or 127.0.0.1", text: $devIpInput)
                         .font(theme.numFont(13, weight: .regular))
                         .padding(10)
@@ -1247,12 +1027,10 @@ struct HealthHubView: View {
                         .foregroundStyle(theme.ink)
                         .keyboardType(.decimalPad)
                     HStack(spacing: 8) {
-                        PillKey(theme: theme, title: "Save IP", enabled: devIpWritable) { store.setDevIp(devIpInput) }
-                        if !enablePersonalRoot {
-                            PillKey(theme: theme, title: "127.0.0.1", enabled: store.canWrite) {
-                                devIpInput = "127.0.0.1"
-                                store.setDevIp("127.0.0.1")
-                            }
+                        PillKey(theme: theme, title: "Save IP", enabled: store.canWrite) { store.setDevIp(devIpInput) }
+                        PillKey(theme: theme, title: "127.0.0.1", enabled: store.canWrite) {
+                            devIpInput = "127.0.0.1"
+                            store.setDevIp("127.0.0.1")
                         }
                     }
                 }
@@ -1653,43 +1431,6 @@ private struct ConnectSheet: View {
                                         store.saveHubConfig(urlRaw: hubUrl, tokenRaw: hubTok)
                                     }
                                     dismiss()
-                                }
-                            }
-                        }
-
-                        if enablePersonalRoot {
-                            let hr = store.hubRoot
-                            let badge = hr.summaryBadge(hubLinked: store.hubLinked, isDemo: store.mode == .demo)
-                            let badgeColor: Color = (store.mode == .demo || (hr.bridgeLive && hr.hubRootOk == true)) ? theme.green : ((hr.bridgeLive || hr.hubRootOk == true) ? theme.accentSecondary : theme.red)
-                            PanelCard(
-                                theme: theme,
-                                title: "Bridge & Root Recovery",
-                                icon: "bolt.shield.fill",
-                                accentOverride: badgeColor,
-                                trailing: badge,
-                                trailingColor: badgeColor
-                            ) {
-                                HStack(spacing: 6) {
-                                    PillKey(
-                                        theme: theme,
-                                        title: store.wakingBridge ? "Waking..." : "Wake :47812",
-                                        active: !hr.bridgeLive && store.canControlHub && !store.wakingBridge,
-                                        enabled: store.canControlHub && !store.wakingBridge,
-                                        compact: true,
-                                        accentOverride: theme.accentSecondary
-                                    ) {
-                                        store.wakeBridge()
-                                    }
-                                    PillKey(
-                                        theme: theme,
-                                        title: store.acquiringRoot ? "Rooting..." : "Reacquire Root",
-                                        active: hr.hubRootOk == false && store.canControlHub && !store.acquiringRoot,
-                                        enabled: store.canControlHub && !store.acquiringRoot,
-                                        compact: true,
-                                        accentOverride: hr.hubRootOk == true ? theme.accent : theme.red
-                                    ) {
-                                        store.reacquireRoot()
-                                    }
                                 }
                             }
                         }

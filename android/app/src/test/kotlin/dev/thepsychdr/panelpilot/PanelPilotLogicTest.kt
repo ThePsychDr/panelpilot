@@ -191,8 +191,12 @@ class PanelPilotLogicTest {
   }
 
   @Test
-  fun personalRootGateDisabledInPublicBuild() {
-    assertFalse(dev.thepsychdr.panelpilot.net.ENABLE_PERSONAL_ROOT)
-    assertTrue(dev.thepsychdr.panelpilot.net.DEV_MODE_IP_PRESETS.isEmpty())
+  fun hubRootSummaryBadgeCoversReadOnlyStates() {
+    val live = dev.thepsychdr.panelpilot.net.HubRootState(bridgeDirectOk = true, hubRootOk = true)
+    assertEquals("DIRECT :47812 · ROOT LIVE", live.summaryBadge(hubLinked = true, isDemo = false))
+    val directOnly = dev.thepsychdr.panelpilot.net.HubRootState(bridgeDirectOk = true)
+    assertEquals("DIRECT :47812 LIVE", directOnly.summaryBadge(hubLinked = false, isDemo = false))
+    val hubOnly = dev.thepsychdr.panelpilot.net.HubRootState()
+    assertEquals("HUB LINKED", hubOnly.summaryBadge(hubLinked = true, isDemo = false))
   }
 }
