@@ -479,8 +479,9 @@ fun PanelPilotApp(vm: PanelPilotViewModel) {
         onToggleRoomHeat = { vm.setRoomHeatEnabled(it) },
         onSaveHub = { u, t -> vm.saveHubConfig(u, t) },
         onPair = { vm.pairTv() },
-        onPairRemote = { vm.pairSamsungRemote(it) },
+        onPairRemote = { ipVal, macVal -> vm.pairSamsungRemote(ipVal, macVal) },
         onOpenDevMode = { vm.openTvDevMode(it) },
+        onTvBrand = { vm.setTvBrand(it) },
       )
     }
   }
@@ -1609,6 +1610,8 @@ private fun RemoteDeck(
   onOpenConnect: () -> Unit,
 ) {
   val haptic = LocalHapticFeedback.current
+  val isLg = ui.tvBrand == dev.thepsychdr.panelpilot.net.TvBrand.LG_WEBOS
+  val isPaired = if (isLg) ui.lgClientKey.isNotBlank() else ui.wsToken.isNotBlank()
   val isAwake = (ui.mode == ConnMode.LIVE) || (ui.mode == ConnMode.DEMO && ui.demoPowerOn)
   val remoteReady = ui.mode == ConnMode.DEMO || ui.tvIp.isNotBlank() || ui.canControlHub
   fun tap(keyCode: String, label: String) {
@@ -1624,17 +1627,17 @@ private fun RemoteDeck(
   ) {
     // 1. Remote Link Status + Power Rocker
     ControlBlock(
-      label = "SAMSUNG REMOTE",
+      label = if (isLg) "LG WEBOS (EXPERIMENTAL)" else "SAMSUNG REMOTE",
       rightLabel = when {
         ui.mode == ConnMode.DEMO -> "DEMO"
-        ui.wsPairing -> "PRESS ALLOW ON TV..."
-        ui.wsToken.isNotBlank() -> "PAIRED · 60S KEEP-ALIVE"
-        ui.canControlHub -> "HUB PAIRED"
+        ui.wsPairing -> if (isLg) "ACCEPT PROMPT ON LG TV..." else "PRESS ALLOW ON TV..."
+        isPaired -> "PAIRED · 60S KEEP-ALIVE"
+        ui.canControlHub && !isLg -> "HUB PAIRED"
         else -> "TAP PAIR ONCE"
       },
       rightColor = when {
         ui.wsPairing -> SignalAmber
-        ui.wsToken.isNotBlank() || ui.canControlHub || ui.mode == ConnMode.DEMO -> SignalGreen
+        isPaired || (ui.canControlHub && !isLg) || ui.mode == ConnMode.DEMO -> SignalGreen
         else -> SignalAmber
       },
     ) {
@@ -1659,7 +1662,7 @@ private fun RemoteDeck(
             vm.powerOff()
           },
         )
-        if (ui.mode != ConnMode.DEMO && ui.wsToken.isBlank() && !ui.canControlHub) {
+        if (ui.mode != ConnMode.DEMO && !isPaired && (isLg || !ui.canControlHub)) {
           DeckKey(
             text = if (ui.wsPairing) "WAIT..." else "PAIR",
             active = true,
@@ -1673,8 +1676,8 @@ private fun RemoteDeck(
       }
     }
 
-    // 2. TV Menus & Quick Dev Mode
-    ControlBlock(label = "MENUS & DEV MODE") {
+    // 2. TV Menus & Quick Dev Mode / LG InStart helper
+    ControlBlock(label = if (isLg) "MENUS & INSTART (C5/G5)" else "MENUS & DEV MODE") {
       Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         DeckKey("SETTINGS", active = false, enabled = remoteReady, compact = true, modifier = Modifier.weight(1f)) { tap("KEY_MENU", "Settings") }
         DeckKey("APPS", active = false, enabled = remoteReady, compact = true, modifier = Modifier.weight(1f)) { tap("KEY_CONTENTS", "Apps") }
@@ -1684,14 +1687,18 @@ private fun RemoteDeck(
       Spacer(Modifier.height(6.dp))
       Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         DeckKey(
-          text = if (ui.wsPairing) "ALLOW ON TV..." else "DEV MODE 12345 (APP SETTINGS)",
+          text = when {
+            ui.wsPairing -> if (isLg) "ACCEPT PROMPT ON LG TV..." else "ALLOW ON TV..."
+            isLg -> "LAUNCH INSTART MENU (PIN 0413)"
+            else -> "DEV MODE 12345 (APP SETTINGS)"
+          },
           active = false,
           enabled = remoteReady && !ui.wsPairing,
           compact = true,
           modifier = Modifier.weight(1f),
           onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            if (ui.tvIp.isBlank() && !ui.canControlHub && ui.mode != ConnMode.DEMO) onOpenConnect()
+            if (ui.tvIp.isBlank() && (isLg || !ui.canControlHub) && ui.mode != ConnMode.DEMO) onOpenConnect()
             else vm.openTvDevMode()
           },
         )
@@ -1983,8 +1990,9 @@ private fun ConnectDialog(
   onToggleRoomHeat: (Boolean) -> Unit,
   onSaveHub: (String, String) -> Unit,
   onPair: () -> Unit,
-  onPairRemote: (String) -> Unit,
+  onPairRemote: (String, String) -> Unit,
   onOpenDevMode: (String) -> Unit,
+  onTvBrand: (dev.thepsychdr.panelpilot.net.TvBrand) -> Unit,
 ) {
   val th = LocalTheme.current
   var ip by remember { mutableStateOf(ui.tvIp) }
@@ -2150,6 +2158,24 @@ private fun ConnectDialog(
             ),
           )
         }
+        ControlBlock(
+          label = "TV DRIVER",
+          rightLabel = ui.tvBrand.shortLabel.uppercase(),
+          rightColor = th.accent,
+        ) {
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            dev.thepsychdr.panelpilot.net.TvBrand.entries.forEach { brand ->
+              DeckKey(
+                text = brand.label.uppercase(),
+                active = ui.tvBrand == brand,
+                enabled = true,
+                compact = true,
+                modifier = Modifier.weight(1f),
+                onClick = { onTvBrand(brand) },
+              )
+            }
+          }
+        }
         OutlinedTextField(
           value = ip,
           onValueChange = { ip = it },
@@ -2176,45 +2202,59 @@ private fun ConnectDialog(
             unfocusedBorderColor = BorderHairline,
           ),
         )
-        OutlinedTextField(
-          value = tok,
-          onValueChange = { tok = it },
-          label = { Text("Bridge Token (optional)", fontSize = 11.sp) },
-          placeholder = { Text("Auto-filled on 1-tap Pair", fontSize = 12.sp) },
-          singleLine = true,
-          colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = InkPrimary,
-            unfocusedTextColor = InkPrimary,
-            focusedBorderColor = SignalAmber,
-            unfocusedBorderColor = BorderHairline,
-          ),
-        )
-        if (ui.mode == ConnMode.LIVE && !ui.canWrite) {
-          DeckKey(
-            text = "PAIR THIS PHONE",
-            active = true,
-            enabled = true,
-            modifier = Modifier.fillMaxWidth(),
-            onClick = onPair,
+        val isLg = ui.tvBrand == dev.thepsychdr.panelpilot.net.TvBrand.LG_WEBOS
+        val isPaired = if (isLg) ui.lgClientKey.isNotBlank() else ui.wsToken.isNotBlank()
+        if (!isLg) {
+          OutlinedTextField(
+            value = tok,
+            onValueChange = { tok = it },
+            label = { Text("Bridge Token (optional)", fontSize = 11.sp) },
+            placeholder = { Text("Auto-filled on 1-tap Pair", fontSize = 12.sp) },
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+              focusedTextColor = InkPrimary,
+              unfocusedTextColor = InkPrimary,
+              focusedBorderColor = SignalAmber,
+              unfocusedBorderColor = BorderHairline,
+            ),
           )
+          if (ui.mode == ConnMode.LIVE && !ui.canWrite) {
+            DeckKey(
+              text = "PAIR THIS PHONE",
+              active = true,
+              enabled = true,
+              modifier = Modifier.fillMaxWidth(),
+              onClick = onPair,
+            )
+          }
         }
         ControlBlock(
-          label = "TV REMOTE (:8002) & DEV MODE",
-          rightLabel = if (ui.wsPairing) "WAIT ALLOW..." else if (ui.wsToken.isNotBlank()) "PAIRED" else if (ui.canControlHub) "HUB PAIRED" else "UNPAIRED",
-          rightColor = if (ui.wsPairing) SignalAmber else if (ui.wsToken.isNotBlank() || ui.canControlHub) SignalGreen else InkMuted,
+          label = if (isLg) "LG WEBOS (EXPERIMENTAL) :3001" else "TV REMOTE (:8002) & DEV MODE",
+          rightLabel = when {
+            ui.wsPairing -> if (isLg) "ACCEPT ON TV..." else "WAIT ALLOW..."
+            isPaired -> "PAIRED"
+            !isLg && ui.canControlHub -> "HUB PAIRED"
+            else -> "UNPAIRED"
+          },
+          rightColor = if (ui.wsPairing) SignalAmber else if (isPaired || (!isLg && ui.canControlHub)) SignalGreen else InkMuted,
         ) {
           Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             DeckKey(
-              text = if (ui.wsPairing) "ALLOW..." else if (ui.wsToken.isNotBlank()) "RE-PAIR" else "PAIR :8002",
-              active = ui.wsToken.isBlank() && !ui.wsPairing,
+              text = when {
+                ui.wsPairing -> if (isLg) "ACCEPT..." else "ALLOW..."
+                isPaired -> "RE-PAIR"
+                isLg -> "PAIR :3001"
+                else -> "PAIR :8002"
+              },
+              active = !isPaired && !ui.wsPairing,
               enabled = !ui.wsPairing,
               compact = true,
               modifier = Modifier.weight(1f),
-              onClick = { onPairRemote(ip) },
+              onClick = { onPairRemote(ip, mac) },
             )
             DeckKey(
-              text = "DEV MODE 12345",
-              active = ui.wsToken.isNotBlank() && !ui.wsPairing,
+              text = if (isLg) "INSTART (0413)" else "DEV MODE 12345",
+              active = isPaired && !ui.wsPairing,
               enabled = !ui.wsPairing,
               compact = true,
               modifier = Modifier.weight(1f),
@@ -2223,7 +2263,11 @@ private fun ConnectDialog(
           }
           Spacer(Modifier.height(6.dp))
           Text(
-            text = "SolarCell remote tip: open Apps → click the Settings gear (App Settings) on TV, then tap DEV MODE 12345. First time waits 30s for Allow & saves token (keep TV Access Notification = First Time Only).",
+            text = if (isLg) {
+              "LG webOS (Experimental): uses wss://:3001 (webOS 23–26) with ws://:3000 fallback. Tap PAIR and accept the on-screen prompt on your LG TV; client-key saves locally so reconnects stay silent."
+            } else {
+              "SolarCell remote tip: open Apps → click the Settings gear (App Settings) on TV, then tap DEV MODE 12345. First time waits 30s for Allow & saves token (keep TV Access Notification = First Time Only)."
+            },
             color = InkMuted,
             fontSize = 10.sp,
             lineHeight = 13.sp,

@@ -12,12 +12,15 @@ final class PanelPilotStore {
     var paletteOverrides: PaletteOverrides = PaletteOverrides()
     var islandLeft: IslandMetric = .hdrMode
     var islandRight: IslandMetric = .socTemp
+    var tvBrand: TvBrand = .samsungTizen
     var tvIp: String = ""
     var tvMac: String = ""
     var tvModel: String = ""
     var tvPowerState: String = ""
     var token: String = ""
     var wsToken: String = ""
+    var lgClientKey: String = ""
+    var lgInputs: [LgExternalInput] = []
     var wsPairing: Bool = false
     var demoPowerOn: Bool = true
     var source: String = "hdmi4"
@@ -70,10 +73,12 @@ final class PanelPilotStore {
     }
 
     init() {
+        let savedBrand = TvBrand.fromKey(defaults.string(forKey: "tv_brand"))
         let ip = defaults.string(forKey: "tv_ip") ?? ""
         let mac = defaults.string(forKey: "tv_mac") ?? ""
         let tok = defaults.string(forKey: "token") ?? ""
         let wsTok = defaults.string(forKey: "ws_token") ?? ""
+        let lgKey = defaults.string(forKey: "lg_client_key") ?? ""
         let src = defaults.string(forKey: "source") ?? "hdmi4"
         let hasDemoKey = defaults.object(forKey: "demo_mode") != nil
         let demo = hasDemoKey ? defaults.bool(forKey: "demo_mode") : ip.isEmpty
@@ -84,10 +89,12 @@ final class PanelPilotStore {
         let savedHubUrl = defaults.string(forKey: "hub_url") ?? ""
         let savedHubTok = defaults.string(forKey: "hub_token") ?? ""
 
+        self.tvBrand = savedBrand
         self.tvIp = ip
         self.tvMac = mac
         self.token = tok
         self.wsToken = wsTok
+        self.lgClientKey = lgKey
         self.source = src
         self.layout = savedLayout
         self.paletteOverrides = PaletteOverrides(
@@ -214,6 +221,49 @@ final class PanelPilotStore {
         layout = next
         defaults.set(next.rawValue, forKey: "layout")
         flash("Layout: \(next.label)")
+    }
+
+    func setTvBrand(_ next: TvBrand) {
+        guard tvBrand != next else { return }
+        tvBrand = next
+        defaults.set(next.rawValue, forKey: "tv_brand")
+        Task {
+            await client.ws.close()
+            await client.lg.close()
+        }
+        flash("TV: \(next.label)")
+    }
+
+    private func runLgAction(
+        pendingToast: String? = nil,
+        successMode: ConnMode? = .live,
+        onSuccessToast: @escaping (String?) -> String? = { _ in nil },
+        fallbackError: String = "LG webOS TV unreachable",
+        block: @escaping (@escaping @Sendable (String) -> Void) async -> LgResult<Bool>
+    ) {
+        Task {
+            if let pendingToast {
+                wsPairing = true
+                toast = pendingToast
+            }
+            let res = await block { [weak self] msg in
+                Task { @MainActor in
+                    self?.wsPairing = true
+                    self?.toast = msg
+                }
+            }
+            if let newKey = res.clientKey, !newKey.isEmpty {
+                lgClientKey = newKey
+                defaults.set(newKey, forKey: "lg_client_key")
+            }
+            wsPairing = false
+            if res.ok {
+                if let successMode { mode = successMode }
+                if let msg = onSuccessToast(res.clientKey) { flash(msg) }
+            } else {
+                flash(res.error ?? fallbackError)
+            }
+        }
     }
 
     func cycleLayout() {
@@ -556,6 +606,10 @@ final class PanelPilotStore {
             }
             return
         }
+        if !LanRules.canPowerOnWithoutMac(tvBrand) {
+            flash(LanRules.lgWolMacRequiredMsg)
+            return
+        }
         sendRemoteKey("KEY_POWER", label: "Power")
     }
 
@@ -565,7 +619,21 @@ final class PanelPilotStore {
             flash("Standby (Demo)")
             return
         }
-        if wsToken.isEmpty && canControlHub {
+        if tvBrand == .lgWebOs {
+            guard LanRules.isPrivateTvLanIp(tvIp) else {
+                flash("Set your LG TV's LAN IP first")
+                return
+            }
+            let ip = tvIp
+            let key = lgClientKey
+            runLgAction(
+                pendingToast: key.isEmpty ? LgWebOsProtocol.promptMessage : nil,
+                successMode: .standby,
+                onSuccessToast: { _ in "LG Standby sent" }
+            ) { [client] onPrompt in await client.lg.turnOff(ip: ip, clientKey: key, onPrompt: onPrompt) }
+            return
+        }
+        if LanRules.shouldUseHubForTvControl(brand: tvBrand, wsToken: wsToken, canControlHub: canControlHub) {
             sendHubAct(device: "tv", action: "key", value: "power", label: "Standby sent (Hub)") {
                 self.mode = .standby
             }
@@ -600,7 +668,22 @@ final class PanelPilotStore {
             flash("\(label ?? keyCode) (Demo)")
             return
         }
-        if wsToken.isEmpty && canControlHub, let hubKey = LanRules.hubKeyName(for: keyCode) {
+        if tvBrand == .lgWebOs {
+            guard LanRules.isPrivateTvLanIp(tvIp) else {
+                flash("Set your LG TV's LAN IP first")
+                return
+            }
+            let ip = tvIp
+            let key = lgClientKey
+            let needsPair = key.isEmpty
+            runLgAction(
+                pendingToast: needsPair ? LgWebOsProtocol.promptMessage : nil,
+                onSuccessToast: { _ in (needsPair && label != nil) ? "LG paired · \(label!) sent" : nil }
+            ) { [client] onPrompt in await client.lg.sendPanelPilotKey(ip: ip, keyCode: keyCode, clientKey: key, onPrompt: onPrompt) }
+            return
+        }
+        if LanRules.shouldUseHubForTvControl(brand: tvBrand, wsToken: wsToken, canControlHub: canControlHub),
+           let hubKey = LanRules.hubKeyName(for: keyCode) {
             sendHubAct(device: "tv", action: "key", value: hubKey, label: label ?? hubKey.uppercased()) {}
             return
         }
@@ -628,16 +711,36 @@ final class PanelPilotStore {
         }
     }
 
-    func pairSamsungRemote(ipOverride: String? = nil) {
+    func pairSamsungRemote(ipOverride: String? = nil, macOverride: String? = nil) {
         guard !wsPairing else { return }
         let ip = (ipOverride?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? tvIp).trimmingCharacters(in: .whitespacesAndNewlines)
         guard LanRules.isPrivateTvLanIp(ip) else {
             flash(ip == "127.0.0.1" ? "Enter your TV's LAN IP (192.168.x.x), not 127.0.0.1" : "Enter your TV's private LAN IP first")
             return
         }
+        let nextMac = macOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? tvMac
+        if tvBrand == .lgWebOs {
+            tvIp = ip
+            tvMac = nextMac
+            if mode == .demo { mode = .standby }
+            defaults.set(tvBrand.rawValue, forKey: "tv_brand")
+            defaults.set(ip, forKey: "tv_ip")
+            defaults.set(nextMac, forKey: "tv_mac")
+            defaults.set(false, forKey: "demo_mode")
+            runLgAction(
+                pendingToast: LgWebOsProtocol.promptMessage,
+                onSuccessToast: { k in (k?.isEmpty == false) ? "LG webOS paired — client key saved" : "LG webOS connected" },
+                fallbackError: "LG webOS pairing failed"
+            ) { [client] onPrompt in await client.lg.pair(ip: ip, clientKey: nil, timeoutSec: 30, onPrompt: onPrompt) }
+            return
+        }
         if ip != tvIp {
             tvIp = ip
             defaults.set(ip, forKey: "tv_ip")
+        }
+        if nextMac != tvMac {
+            tvMac = nextMac
+            defaults.set(nextMac, forKey: "tv_mac")
         }
         Task {
             wsPairing = true
@@ -661,10 +764,28 @@ final class PanelPilotStore {
     func openTvDevMode(ipOverride: String? = nil) {
         guard !wsPairing else { return }
         if mode == .demo {
-            flash("Dev Mode 1-2-3-4-5 sent (Demo)")
+            flash(tvBrand == .lgWebOs ? "LG InStart launched (Demo)" : "Dev Mode 1-2-3-4-5 sent (Demo)")
             return
         }
-        if wsToken.isEmpty && canControlHub {
+        if tvBrand == .lgWebOs {
+            let ip = (ipOverride?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? tvIp).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard LanRules.isPrivateTvLanIp(ip) else {
+                flash(ip == "127.0.0.1" ? "Enter your TV's LAN IP (192.168.x.x), not 127.0.0.1" : "Enter your TV's private LAN IP first")
+                return
+            }
+            if ip != tvIp {
+                tvIp = ip
+                defaults.set(ip, forKey: "tv_ip")
+            }
+            let key = lgClientKey
+            runLgAction(
+                pendingToast: key.isEmpty ? LgWebOsProtocol.promptMessage : "Launching LG InStart...",
+                onSuccessToast: { _ in "LG InStart launched (enter 0413 on TV)" },
+                fallbackError: "Could not launch LG InStart"
+            ) { [client] onPrompt in await client.lg.launchInStart(ip: ip, clientKey: key, onPrompt: onPrompt) }
+            return
+        }
+        if LanRules.shouldUseHubForTvControl(brand: tvBrand, wsToken: wsToken, canControlHub: canControlHub) {
             sendHubAct(device: "tv", action: "macro", value: "dev_mode", label: "Sent 1-2-3-4-5 via Hub") {}
             return
         }
@@ -696,6 +817,16 @@ final class PanelPilotStore {
         defaults.set(src, forKey: "source")
         if mode == .demo {
             flash("Input: \(src.uppercased())")
+            return
+        }
+        if tvBrand == .lgWebOs && LanRules.isPrivateTvLanIp(tvIp) {
+            let ip = tvIp
+            let key = lgClientKey
+            runLgAction(
+                pendingToast: key.isEmpty ? LgWebOsProtocol.promptMessage : nil,
+                onSuccessToast: { _ in "LG switched to \(src.uppercased())" },
+                fallbackError: "LG input switch failed"
+            ) { [client] onPrompt in await client.lg.switchInput(ip: ip, sourceOrInputId: src, clientKey: key, onPrompt: onPrompt) }
             return
         }
         if let keyCode = LanRules.hdmiSourceKey(src), wsToken.isEmpty, canControlHub,
@@ -752,6 +883,30 @@ final class PanelPilotStore {
         }
         guard !tvIp.isEmpty || hubLinked else {
             if !silent { flash("Tap TV pill to set your TV IP") }
+            return
+        }
+        if tvBrand == .lgWebOs {
+            guard LanRules.isPrivateTvLanIp(tvIp) else {
+                if !silent { flash("Set your LG TV's LAN IP first") }
+                return
+            }
+            guard !lgClientKey.isEmpty else {
+                if !silent { flash("Tap Pair in Remote or Setup to link LG webOS") }
+                return
+            }
+            if !silent { busy = true }
+            let ip = tvIp
+            let key = lgClientKey
+            async let volRes = client.lg.getVolume(ip: ip, clientKey: key)
+            async let inpRes = client.lg.getExternalInputList(ip: ip, clientKey: key)
+            let (v, i) = await (volRes, inpRes)
+            let alive = v.ok || i.ok
+            mode = alive ? .live : .standby
+            if tvModel.isEmpty { tvModel = "LG webOS (Exp)" }
+            tvPowerState = alive ? "on" : "standby"
+            if let list = i.value { lgInputs = list }
+            busy = false
+            if !silent { flash(alive ? "LG webOS connected" : (v.error ?? "LG webOS offline / standby")) }
             return
         }
         if !silent { busy = true }

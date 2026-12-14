@@ -551,6 +551,31 @@ struct PruneResult: Sendable {
     let removed: Int
 }
 
+enum TvBrand: String, CaseIterable, Identifiable, Sendable {
+    case samsungTizen = "samsung_tizen"
+    case lgWebOs = "lg_webos"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .samsungTizen: return "Samsung Tizen"
+        case .lgWebOs: return "LG webOS (Experimental)"
+        }
+    }
+    var shortLabel: String {
+        switch self {
+        case .samsungTizen: return "Samsung"
+        case .lgWebOs: return "LG (Exp)"
+        }
+    }
+    static func fromKey(_ raw: String?) -> TvBrand {
+        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "lg", "lg_webos", "webos": return .lgWebOs
+        default: return .samsungTizen
+        }
+    }
+}
+
 enum QuickSetupPreset: String, CaseIterable, Identifiable, Sendable {
     case tvOnly = "tv_only"
     case tvSoundbar = "tv_soundbar"
@@ -670,7 +695,18 @@ struct RoomHeatState: Sendable {
 
 enum LanRules {
     static let samsungWsClientName = "PanelPilot"
+    static let lgWolMacRequiredMsg = "Enter your LG TV MAC in Setup for Wake-on-LAN Power On"
     static let devModeKeys = ["KEY_1", "KEY_2", "KEY_3", "KEY_4", "KEY_5"]
+
+    /// LG webOS TVs can only wake from standby via Wake-on-LAN (never via SSAP turnOff or Samsung :8002).
+    static func canPowerOnWithoutMac(_ brand: TvBrand) -> Bool {
+        brand != .lgWebOs
+    }
+
+    /// Only route unpaired Samsung TV controls to a linked AV Hub — never hijack direct LG webOS controls.
+    static func shouldUseHubForTvControl(brand: TvBrand, wsToken: String, canControlHub: Bool) -> Bool {
+        brand != .lgWebOs && wsToken.isEmpty && canControlHub
+    }
 
     static func isPrivateLanIp(_ ip: String) -> Bool {
         let trimmed = ip.trimmingCharacters(in: .whitespacesAndNewlines)

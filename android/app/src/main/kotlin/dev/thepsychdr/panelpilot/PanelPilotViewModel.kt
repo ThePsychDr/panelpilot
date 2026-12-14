@@ -8,6 +8,8 @@ import dev.thepsychdr.panelpilot.net.AvocStatus
 import dev.thepsychdr.panelpilot.net.HealthState
 import dev.thepsychdr.panelpilot.net.HubRootState
 import dev.thepsychdr.panelpilot.net.LanRules
+import dev.thepsychdr.panelpilot.net.LgExternalInput
+import dev.thepsychdr.panelpilot.net.LgWebOsProtocol
 import dev.thepsychdr.panelpilot.net.PanelPilotClient
 import dev.thepsychdr.panelpilot.net.QuickSetupPreset
 import dev.thepsychdr.panelpilot.net.RoomHeatState
@@ -15,6 +17,7 @@ import dev.thepsychdr.panelpilot.net.SmartHubState
 import dev.thepsychdr.panelpilot.net.SoundbarState
 import dev.thepsychdr.panelpilot.net.StreamBoxState
 import dev.thepsychdr.panelpilot.net.TelemetryState
+import dev.thepsychdr.panelpilot.net.TvBrand
 import dev.thepsychdr.panelpilot.net.TvDeviceInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -105,12 +108,15 @@ data class PanelPilotUiState(
   val mode: ConnMode = ConnMode.DEMO,
   val layout: PanelLayout = PanelLayout.AV_IPHONE,
   val paletteOverrides: PaletteOverrides = PaletteOverrides(),
+  val tvBrand: TvBrand = TvBrand.SAMSUNG_TIZEN,
   val tvIp: String = "",
   val tvMac: String = "",
   val tvModel: String = "",
   val tvPowerState: String = "",
   val token: String = "",
   val wsToken: String = "",
+  val lgClientKey: String = "",
+  val lgInputs: List<LgExternalInput> = emptyList(),
   val wsPairing: Boolean = false,
   val demoPowerOn: Boolean = true,
   val source: String = "hdmi4",
@@ -283,10 +289,12 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   private fun loadInitial(): PanelPilotUiState {
+    val brand = TvBrand.fromKey(prefs.getString("tv_brand", null))
     val ip = prefs.getString("tv_ip", "").orEmpty()
     val mac = prefs.getString("tv_mac", "").orEmpty()
     val tok = prefs.getString("token", "").orEmpty()
     val wsTok = prefs.getString("ws_token", "").orEmpty()
+    val lgKey = prefs.getString("lg_client_key", "").orEmpty()
     val src = prefs.getString("source", "hdmi4").orEmpty()
     val demo = prefs.getBoolean("demo_mode", ip.isBlank())
     val layout = PanelLayout.fromKey(prefs.getString("layout", null))
@@ -306,10 +314,12 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       mode = if (demo) ConnMode.DEMO else ConnMode.STANDBY,
       layout = layout,
       paletteOverrides = overrides,
+      tvBrand = brand,
       tvIp = ip,
       tvMac = mac,
       token = tok,
       wsToken = wsTok,
+      lgClientKey = lgKey,
       source = src,
       telemetry = if (demo) DEMO_TELEMETRY else TelemetryState(),
       status = if (demo) DEMO_STATUS else AvocStatus(),
@@ -333,6 +343,40 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
   fun setLayout(next: PanelLayout) {
     prefs.edit().putString("layout", next.key).apply()
     _ui.update { it.copy(layout = next, toast = "Layout: ${next.label}") }
+  }
+
+  fun setTvBrand(next: TvBrand) {
+    if (_ui.value.tvBrand == next) return
+    prefs.edit().putString("tv_brand", next.key).apply()
+    client.closeSamsungRemote()
+    client.lg.close()
+    _ui.update { it.copy(tvBrand = next, toast = "TV: ${next.label}") }
+  }
+
+  private fun runLgAction(
+    pendingToast: String? = null,
+    successMode: ConnMode? = ConnMode.LIVE,
+    onSuccessToast: (String?) -> String? = { null },
+    fallbackError: String = "LG webOS TV unreachable",
+    block: ((String) -> Unit) -> dev.thepsychdr.panelpilot.net.LgResult<*>,
+  ) {
+    viewModelScope.launch {
+      if (pendingToast != null) _ui.update { it.copy(wsPairing = true, toast = pendingToast) }
+      val res = withContext(Dispatchers.IO) {
+        block { msg -> _ui.update { it.copy(wsPairing = true, toast = msg) } }
+      }
+      if (!res.clientKey.isNullOrBlank()) {
+        prefs.edit().putString("lg_client_key", res.clientKey).apply()
+        _ui.update { it.copy(lgClientKey = res.clientKey) }
+      }
+      _ui.update {
+        it.copy(
+          wsPairing = false,
+          mode = if (res.ok && successMode != null) successMode else it.mode,
+          toast = if (res.ok) (onSuccessToast(res.clientKey) ?: it.toast) else (res.error ?: fallbackError),
+        )
+      }
+    }
   }
 
   fun cycleLayout() = setLayout(_ui.value.layout.next())
@@ -644,6 +688,10 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       }
       return
     }
+    if (!LanRules.canPowerOnWithoutMac(cur.tvBrand)) {
+      flash(LanRules.LG_WOL_MAC_REQUIRED_MSG)
+      return
+    }
     if (cur.tvIp.isNotBlank()) {
       viewModelScope.launch {
         if (cur.wsToken.isBlank()) {
@@ -668,7 +716,19 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       _ui.update { it.copy(demoPowerOn = false, toast = "Standby (Demo)") }
       return
     }
-    if (cur.wsToken.isBlank() && cur.canControlHub) {
+    if (cur.tvBrand == TvBrand.LG_WEBOS) {
+      if (!LanRules.isPrivateTvLanIp(cur.tvIp)) {
+        flash("Set your LG TV's LAN IP first")
+        return
+      }
+      runLgAction(
+        pendingToast = if (cur.lgClientKey.isBlank()) LgWebOsProtocol.PROMPT_MESSAGE else null,
+        successMode = ConnMode.STANDBY,
+        onSuccessToast = { "LG Standby sent" },
+      ) { onPrompt -> client.lg.turnOff(cur.tvIp, cur.lgClientKey, onPrompt) }
+      return
+    }
+    if (LanRules.shouldUseHubForTvControl(cur.tvBrand, cur.wsToken, cur.canControlHub)) {
       sendHubAct("tv", "key", JsonPrimitive("power"), "Standby sent (Hub)") {
         it.copy(mode = ConnMode.STANDBY)
       }
@@ -696,7 +756,7 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
-  fun pairSamsungRemote(ipOverride: String? = null) {
+  fun pairSamsungRemote(ipOverride: String? = null, macOverride: String? = null) {
     val cur = _ui.value
     if (cur.wsPairing) return
     val ip = (ipOverride?.trim()?.takeIf { it.isNotEmpty() } ?: cur.tvIp).trim()
@@ -704,9 +764,31 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       flash(if (ip == "127.0.0.1") "Enter your TV's LAN IP (192.168.x.x), not 127.0.0.1" else "Enter your TV's private LAN IP first")
       return
     }
-    if (ip != cur.tvIp) {
-      prefs.edit().putString("tv_ip", ip).apply()
-      _ui.update { it.copy(tvIp = ip) }
+    val nextMac = macOverride?.trim() ?: cur.tvMac
+    if (cur.tvBrand == TvBrand.LG_WEBOS) {
+      prefs.edit()
+        .putString("tv_brand", cur.tvBrand.key)
+        .putString("tv_ip", ip)
+        .putString("tv_mac", nextMac)
+        .putBoolean("demo_mode", false)
+        .apply()
+      _ui.update {
+        it.copy(
+          tvIp = ip,
+          tvMac = nextMac,
+          mode = if (it.mode == ConnMode.DEMO) ConnMode.STANDBY else it.mode,
+        )
+      }
+      runLgAction(
+        pendingToast = LgWebOsProtocol.PROMPT_MESSAGE,
+        onSuccessToast = { k -> if (!k.isNullOrBlank()) "LG webOS paired — client key saved" else "LG webOS connected" },
+        fallbackError = "LG webOS pairing failed",
+      ) { onPrompt -> client.lg.pair(ip, clientKey = null, timeoutSec = 30L, onPrompt = onPrompt) }
+      return
+    }
+    if (ip != cur.tvIp || nextMac != cur.tvMac) {
+      prefs.edit().putString("tv_ip", ip).putString("tv_mac", nextMac).apply()
+      _ui.update { it.copy(tvIp = ip, tvMac = nextMac) }
     }
     viewModelScope.launch {
       _ui.update { it.copy(wsPairing = true, toast = "Check TV — press Allow once (30s)...") }
@@ -732,10 +814,27 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
     val cur = _ui.value
     if (cur.wsPairing) return
     if (cur.mode == ConnMode.DEMO) {
-      flash("Dev Mode 1-2-3-4-5 sent (Demo)")
+      flash(if (cur.tvBrand == TvBrand.LG_WEBOS) "LG InStart launched (Demo)" else "Dev Mode 1-2-3-4-5 sent (Demo)")
       return
     }
-    if (cur.wsToken.isBlank() && cur.canControlHub) {
+    if (cur.tvBrand == TvBrand.LG_WEBOS) {
+      val ip = (ipOverride?.trim()?.takeIf { it.isNotEmpty() } ?: cur.tvIp).trim()
+      if (!LanRules.isPrivateTvLanIp(ip)) {
+        flash(if (ip == "127.0.0.1") "Enter your TV's LAN IP (192.168.x.x), not 127.0.0.1" else "Enter your TV's private LAN IP first")
+        return
+      }
+      if (ip != cur.tvIp) {
+        prefs.edit().putString("tv_ip", ip).apply()
+        _ui.update { it.copy(tvIp = ip) }
+      }
+      runLgAction(
+        pendingToast = if (cur.lgClientKey.isBlank()) LgWebOsProtocol.PROMPT_MESSAGE else "Launching LG InStart...",
+        onSuccessToast = { "LG InStart launched (enter 0413 on TV)" },
+        fallbackError = "Could not launch LG InStart",
+      ) { onPrompt -> client.lg.launchInStart(ip, cur.lgClientKey, onPrompt) }
+      return
+    }
+    if (LanRules.shouldUseHubForTvControl(cur.tvBrand, cur.wsToken, cur.canControlHub)) {
       sendHubAct("tv", "macro", JsonPrimitive("dev_mode"), "Sent 1-2-3-4-5 via Hub") { it }
       return
     }
@@ -775,6 +874,7 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
   override fun onCleared() {
     super.onCleared()
     client.closeSamsungRemote()
+    client.lg.close()
   }
 
   fun sendRemoteKey(keyCode: String, label: String? = null) {
@@ -783,7 +883,19 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       flash("${label ?: keyCode} (Demo)")
       return
     }
-    if (cur.wsToken.isBlank() && cur.canControlHub) {
+    if (cur.tvBrand == TvBrand.LG_WEBOS) {
+      if (!LanRules.isPrivateTvLanIp(cur.tvIp)) {
+        flash("Set your LG TV's LAN IP first")
+        return
+      }
+      val needsPair = cur.lgClientKey.isBlank()
+      runLgAction(
+        pendingToast = if (needsPair) LgWebOsProtocol.PROMPT_MESSAGE else null,
+        onSuccessToast = { if (needsPair && !label.isNullOrBlank()) "LG paired · $label sent" else null },
+      ) { onPrompt -> client.lg.sendPanelPilotKey(cur.tvIp, keyCode, cur.lgClientKey, onPrompt) }
+      return
+    }
+    if (LanRules.shouldUseHubForTvControl(cur.tvBrand, cur.wsToken, cur.canControlHub)) {
       val hubKey = LanRules.hubKeyName(keyCode)
       if (hubKey != null) {
         sendHubAct("tv", "key", JsonPrimitive(hubKey), label ?: hubKey.uppercase()) { it }
@@ -824,6 +936,14 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
       return
     }
     val keyCode = LanRules.hdmiSourceKey(src)
+    if (cur.tvBrand == TvBrand.LG_WEBOS && LanRules.isPrivateTvLanIp(cur.tvIp)) {
+      runLgAction(
+        pendingToast = if (cur.lgClientKey.isBlank()) LgWebOsProtocol.PROMPT_MESSAGE else null,
+        onSuccessToast = { "LG switched to ${src.uppercase()}" },
+        fallbackError = "LG input switch failed",
+      ) { onPrompt -> client.lg.switchInput(cur.tvIp, src, cur.lgClientKey, onPrompt) }
+      return
+    }
     if (keyCode != null && cur.wsToken.isBlank() && cur.canControlHub) {
       val hubKey = LanRules.hubKeyName(keyCode)
       if (hubKey != null) {
@@ -888,6 +1008,34 @@ class PanelPilotViewModel(app: Application) : AndroidViewModel(app) {
     }
     if (cur.tvIp.isBlank() && !cur.hubLinked) {
       if (!silent) flash("Tap TV pill to set your TV IP")
+      return
+    }
+    if (cur.tvBrand == TvBrand.LG_WEBOS) {
+      if (!LanRules.isPrivateTvLanIp(cur.tvIp)) {
+        if (!silent) flash("Set your LG TV's LAN IP first")
+        return
+      }
+      if (cur.lgClientKey.isBlank()) {
+        if (!silent) flash("Tap Pair in Remote or Setup to link LG webOS")
+        return
+      }
+      viewModelScope.launch {
+        if (!silent) _ui.update { it.copy(busy = true) }
+        val (volRes, inpRes) = withContext(Dispatchers.IO) {
+          client.lg.getVolume(cur.tvIp, cur.lgClientKey) to client.lg.getExternalInputList(cur.tvIp, cur.lgClientKey)
+        }
+        val alive = volRes.ok || inpRes.ok
+        _ui.update {
+          it.copy(
+            mode = if (alive) ConnMode.LIVE else ConnMode.STANDBY,
+            tvModel = if (it.tvModel.isBlank()) "LG webOS (Exp)" else it.tvModel,
+            tvPowerState = if (alive) "on" else "standby",
+            lgInputs = inpRes.value ?: it.lgInputs,
+            busy = false,
+            toast = if (silent) it.toast else if (alive) "LG webOS connected" else (volRes.error ?: "LG webOS offline / standby"),
+          )
+        }
+      }
       return
     }
     viewModelScope.launch {

@@ -859,26 +859,28 @@ struct RemoteDeckView: View {
     let onOpenConnect: () -> Void
 
     var body: some View {
+        let isLg = store.tvBrand == .lgWebOs
+        let isPaired = isLg ? !store.lgClientKey.isEmpty : !store.wsToken.isEmpty
         let remoteReady = store.mode == .demo || !store.tvIp.isEmpty || store.canControlHub
         let statusTag: String = {
             if store.mode == .demo { return "DEMO" }
-            if store.wsPairing { return "PRESS ALLOW ON TV..." }
-            if !store.wsToken.isEmpty { return "PAIRED · 60S" }
-            if store.canControlHub { return "HUB PAIRED" }
+            if store.wsPairing { return isLg ? "ACCEPT PROMPT ON LG TV..." : "PRESS ALLOW ON TV..." }
+            if isPaired { return "PAIRED · 60S" }
+            if !isLg && store.canControlHub { return "HUB PAIRED" }
             return "TAP PAIR ONCE"
         }()
 
         VStack(spacing: theme.airyCards ? 10 : 8) {
             PanelCard(
                 theme: theme,
-                title: "Samsung Remote",
+                title: isLg ? "LG webOS (Experimental)" : "Samsung Remote",
                 icon: "antenna.radiowaves.left.and.right",
                 trailing: statusTag,
-                trailingColor: (store.wsToken.isEmpty && !store.canControlHub && store.mode != .demo) || store.wsPairing ? theme.accent : theme.green
+                trailingColor: (!isPaired && (isLg || !store.canControlHub) && store.mode != .demo) || store.wsPairing ? theme.accent : theme.green
             ) {
                 HStack(spacing: 6) {
                     PowerRocker(theme: theme, isAwake: store.isAwake, onPowerOn: { store.powerOn() }, onPowerOff: { store.powerOff() })
-                    if store.mode != .demo && store.wsToken.isEmpty && !store.canControlHub {
+                    if store.mode != .demo && !isPaired && (isLg || !store.canControlHub) {
                         PillKey(theme: theme, title: store.wsPairing ? "Wait..." : "Pair", active: true, enabled: !store.wsPairing) {
                             if store.tvIp.isEmpty { onOpenConnect() } else { store.pairSamsungRemote() }
                         }
@@ -887,7 +889,7 @@ struct RemoteDeckView: View {
                 }
             }
 
-            PanelCard(theme: theme, title: "Menus & Dev Mode", icon: "gearshape.fill") {
+            PanelCard(theme: theme, title: isLg ? "Menus & InStart (C5/G5)" : "Menus & Dev Mode", icon: "gearshape.fill") {
                 VStack(spacing: 6) {
                     HStack(spacing: 6) {
                         PillKey(theme: theme, title: "Settings", enabled: remoteReady, compact: true) { store.sendRemoteKey("KEY_MENU", label: "Settings") }
@@ -897,11 +899,13 @@ struct RemoteDeckView: View {
                     }
                     PillKey(
                         theme: theme,
-                        title: store.wsPairing ? "Allow on TV..." : "Dev Mode 12345 (App Settings)",
+                        title: store.wsPairing
+                            ? (isLg ? "Accept Prompt on LG TV..." : "Allow on TV...")
+                            : (isLg ? "Launch InStart Menu (PIN 0413)" : "Dev Mode 12345 (App Settings)"),
                         enabled: remoteReady && !store.wsPairing,
                         compact: true
                     ) {
-                        if store.tvIp.isEmpty && !store.canControlHub && store.mode != .demo { onOpenConnect() }
+                        if store.tvIp.isEmpty && (isLg || !store.canControlHub) && store.mode != .demo { onOpenConnect() }
                         else { store.openTvDevMode() }
                     }
                 }
@@ -1406,8 +1410,23 @@ private struct ConnectSheet: View {
                             }
                         }
 
-                        PanelCard(theme: theme, title: "TV Bridge (:47812)", icon: "tv.fill") {
+                        let isLg = store.tvBrand == .lgWebOs
+                        let isPaired = isLg ? !store.lgClientKey.isEmpty : !store.wsToken.isEmpty
+                        PanelCard(
+                            theme: theme,
+                            title: isLg ? "TV Connection" : "TV Bridge (:47812)",
+                            icon: "tv.fill",
+                            trailing: store.tvBrand.shortLabel.uppercased(),
+                            trailingColor: theme.accent
+                        ) {
                             VStack(spacing: 10) {
+                                HStack(spacing: 6) {
+                                    ForEach(TvBrand.allCases) { brand in
+                                        PillKey(theme: theme, title: brand.label, active: store.tvBrand == brand, compact: true) {
+                                            store.setTvBrand(brand)
+                                        }
+                                    }
+                                }
                                 Toggle(isOn: Binding(get: { store.mode == .demo }, set: { store.setDemoMode($0) })) {
                                     Text("Demo Mode (offline preview)")
                                         .font(theme.titleFont(13, weight: .medium))
@@ -1417,11 +1436,13 @@ private struct ConnectSheet: View {
 
                                 field("TV LAN IP", placeholder: "192.168.x.x", text: $ip)
                                 field("TV MAC (for Power ON / WoL)", placeholder: "AA:BB:CC:DD:EE:FF", text: $mac)
-                                field("Bridge Token (optional)", placeholder: "Auto-filled on 1-tap Pair", text: $tok)
+                                if !isLg {
+                                    field("Bridge Token (optional)", placeholder: "Auto-filled on 1-tap Pair", text: $tok)
 
-                                if store.mode == .live && !store.canWrite {
-                                    PillKey(theme: theme, title: "Pair This Phone", active: true) {
-                                        Task { await store.pairTv() }
+                                    if store.mode == .live && !store.canWrite {
+                                        PillKey(theme: theme, title: "Pair This Phone", active: true) {
+                                            Task { await store.pairTv() }
+                                        }
                                     }
                                 }
 
@@ -1437,30 +1458,32 @@ private struct ConnectSheet: View {
 
                         PanelCard(
                             theme: theme,
-                            title: "TV Remote (:8002) & Dev Mode",
+                            title: isLg ? "LG webOS (Experimental) :3001" : "TV Remote (:8002) & Dev Mode",
                             icon: "key.radiowaves.forward.fill",
-                            trailing: store.wsPairing ? "WAIT ALLOW..." : (!store.wsToken.isEmpty ? "PAIRED" : (store.canControlHub ? "HUB PAIRED" : "UNPAIRED")),
-                            trailingColor: store.wsPairing ? theme.accent : ((!store.wsToken.isEmpty || store.canControlHub) ? theme.green : theme.inkMuted)
+                            trailing: store.wsPairing ? (isLg ? "ACCEPT ON TV..." : "WAIT ALLOW...") : (isPaired ? "PAIRED" : (!isLg && store.canControlHub ? "HUB PAIRED" : "UNPAIRED")),
+                            trailingColor: store.wsPairing ? theme.accent : ((isPaired || (!isLg && store.canControlHub)) ? theme.green : theme.inkMuted)
                         ) {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 6) {
                                     PillKey(
                                         theme: theme,
-                                        title: store.wsPairing ? "Allow..." : (store.wsToken.isEmpty ? "Pair :8002" : "Re-Pair"),
-                                        active: store.wsToken.isEmpty && !store.wsPairing,
+                                        title: store.wsPairing ? (isLg ? "Accept..." : "Allow...") : (isPaired ? "Re-Pair" : (isLg ? "Pair :3001" : "Pair :8002")),
+                                        active: !isPaired && !store.wsPairing,
                                         enabled: !store.wsPairing,
                                         compact: true
-                                    ) { store.pairSamsungRemote(ipOverride: ip) }
+                                    ) { store.pairSamsungRemote(ipOverride: ip, macOverride: mac) }
 
                                     PillKey(
                                         theme: theme,
-                                        title: "Dev Mode 12345",
-                                        active: !store.wsToken.isEmpty && !store.wsPairing,
+                                        title: isLg ? "InStart (0413)" : "Dev Mode 12345",
+                                        active: isPaired && !store.wsPairing,
                                         enabled: !store.wsPairing,
                                         compact: true
                                     ) { store.openTvDevMode(ipOverride: ip) }
                                 }
-                                Text("SolarCell remote tip: open Apps → click the Settings gear (App Settings) on TV, then tap Dev Mode 12345. First time waits 30s for Allow & saves token (keep TV Access Notification = First Time Only).")
+                                Text(isLg
+                                    ? "LG webOS (Experimental): connects over wss://:3001 (webOS 23–26) with ws://:3000 fallback. Tap Pair and accept the prompt on your LG TV; client-key saves locally so reconnects stay silent."
+                                    : "SolarCell remote tip: open Apps → click the Settings gear (App Settings) on TV, then tap Dev Mode 12345. First time waits 30s for Allow & saves token (keep TV Access Notification = First Time Only).")
                                     .font(theme.titleFont(10, weight: .regular))
                                     .foregroundStyle(theme.inkMuted)
                             }

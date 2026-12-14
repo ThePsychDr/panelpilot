@@ -191,6 +191,18 @@ data class PruneResult(
   val removed: Int,
 )
 
+enum class TvBrand(val key: String, val label: String, val shortLabel: String) {
+  SAMSUNG_TIZEN("samsung_tizen", "Samsung Tizen", "Samsung"),
+  LG_WEBOS("lg_webos", "LG webOS (Experimental)", "LG (Exp)");
+
+  companion object {
+    fun fromKey(raw: String?): TvBrand = when (raw?.trim()?.lowercase()) {
+      "lg", "lg_webos", "webos" -> LG_WEBOS
+      else -> SAMSUNG_TIZEN
+    }
+  }
+}
+
 enum class QuickSetupPreset(val key: String, val label: String) {
   TV_ONLY("tv_only", "TV Only"),
   TV_SOUNDBAR("tv_soundbar", "TV + Bar"),
@@ -271,7 +283,15 @@ data class ApiReply(
 
 object LanRules {
   const val SAMSUNG_WS_CLIENT_NAME = "PanelPilot"
+  const val LG_WOL_MAC_REQUIRED_MSG = "Enter your LG TV MAC in Setup for Wake-on-LAN Power On"
   val DEV_MODE_KEYS = listOf("KEY_1", "KEY_2", "KEY_3", "KEY_4", "KEY_5")
+
+  /** LG webOS TVs can only wake from standby via Wake-on-LAN (never via SSAP turnOff or Samsung :8002). */
+  fun canPowerOnWithoutMac(brand: TvBrand): Boolean = brand != TvBrand.LG_WEBOS
+
+  /** Only route unpaired Samsung TV controls to a linked AV Hub — never hijack direct LG webOS controls. */
+  fun shouldUseHubForTvControl(brand: TvBrand, wsToken: String, canControlHub: Boolean): Boolean =
+    brand != TvBrand.LG_WEBOS && wsToken.isBlank() && canControlHub
 
   fun hdmiSourceKey(source: String): String? = when (source.trim().lowercase()) {
     "hdmi1" -> "KEY_HDMI1"
@@ -598,6 +618,7 @@ object LanRules {
 }
 
 class PanelPilotClient {
+  val lg = LgWebOsClient()
   val json = Json { ignoreUnknownKeys = true; isLenient = true; prettyPrint = true }
   private val jsonType = "application/json; charset=utf-8".toMediaType()
   private val http = OkHttpClient.Builder()

@@ -28,7 +28,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>PanelPilot talks directly to your Samsung TV over your local Wi-Fi network (ports 47812, 8001, and 8002) with zero cloud relay.</string>
+	<string>PanelPilot talks directly to your local LAN TV (Samsung Tizen or LG webOS) and optional LAN AV hub with zero cloud relay.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

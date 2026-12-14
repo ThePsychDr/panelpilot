@@ -24,7 +24,7 @@ Technical write-up on the `avocd` / `kdbus` side: [thepsychdr.com/s95b-kdbus/](h
 - **Smart Hub cleanup & Dev Mode IP:** Hide the home recommendation row and prune TV Plus or uninstalled web stubs while leaving HDMI inputs alone (saves a JSON backup first so you can restore it later), plus a Developer Mode IP switcher with read-back (and a restore-previous button in the web UI).
 - **Zero-install TV web UI (`<12 KB`):** Don't want to compile a phone app? Open `http://<tv-ip>:47812/` in any browser on your LAN (works with iPhone Add to Home Screen) for all HDR/Game Bar toggles, panel health, screensaver pause, and Smart Hub cleanup.
 - **Read-only compatibility probe:** `GET /probe` reports what your TV exposes and strips IP addresses, MAC addresses, and serial-looking strings before returning JSON.
-- **Experimental LG webOS branch:** `main` stays focused on Samsung Tizen; an isolated experimental LG webOS 23–26 (`wss://:3001`) LAN driver is maintained on the [`exp/lg-webos`](https://github.com/ThePsychDr/panelpilot/tree/exp/lg-webos) branch.
+- **LG webOS (Experimental) local LAN driver (`android/`, `ios/`):** Optional isolated SSAP driver (`TV Driver → LG webOS (Experimental)`) using `wss://:3001` (webOS 23–26) with `ws://:3000` fallback, unsigned `PROMPT` pairing + saved `client-key`, volume/HDMI/pointer-socket keys, and a C5/G5 `InStart` helper. Zero changes to the Samsung Tizen `.tpk` — see [docs/LG_WEBOS_EXPERIMENTAL.md](docs/LG_WEBOS_EXPERIMENTAL.md) for protocol quirks, file map, and testing.
 
 ## Safety limits
 
@@ -110,9 +110,10 @@ open PanelPilot.xcodeproj
 
 - `src/Tizen/` — Tizen 6.5 `.NET` TV service (`avocd` over `kdbus`, `libvconf`, `/sys` + `/proc`, LAN HTTP server, 29-method allowlist)
 - `web/` — Single-bundle web UI (`<12 KB` gzipped, served from the TV)
-- `android/` — Native Android remote & OLED control app (Kotlin / Jetpack Compose)
-- `ios/` — Native iOS remote & OLED control app (SwiftUI)
-- `tests/` — LAN security, pairing, rate-limit, and allowlist tests
+- `android/` — Native Android remote & OLED control app (Kotlin / Jetpack Compose; includes isolated `net/LgWebOsClient.kt`)
+- `ios/` — Native iOS remote & OLED control app (SwiftUI; includes isolated `LgWebOsClient.swift`)
+- `tests/` — LAN security, pairing, rate-limit, allowlist, and mock LG webOS 26 tests
+- `docs/LG_WEBOS_EXPERIMENTAL.md` — Compact file map, webOS 23–26 protocol quirks, and test guide for the experimental LG driver
 - `SAFETY.md` — Full allowlist, blocked methods, and network boundaries
 
 ## Support

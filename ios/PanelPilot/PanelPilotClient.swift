@@ -188,6 +188,7 @@ final class PanelPilotClient: Sendable {
     private let http: URLSession
     private let longHttp: URLSession
     let ws = SamsungWsManager()
+    let lg = LgWebOsClient()
 
     init() {
         let cfg = URLSessionConfiguration.ephemeral
